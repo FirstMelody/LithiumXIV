@@ -1,0 +1,102 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Fetch pinned Dalamud CN build references
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'dalamud-26-12-12-01.7z'
+          $refs = Join-Path $env:RUNNER_TEMP 'dalamud-cn'
+          $url = 'https://dalamud-dis.atmoomen.top/26-12-12-01/latest.7z'
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 2
+          $expected = 'C4908B54EF4AB701D9AA2C30116D6BC899D08D7434E5316D08B0ABC5C1B051DA'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+              throw 'The Dalamud CN download did not match its pinned SHA-256.'
+          }
+          New-Item -ItemType Directory -Path $refs -Force | Out-Null
+          tar.exe -xf $archive -C $refs
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract Dalamud CN.' }
+          "DALAMUD_LIB_PATH=$refs" >> $env:GITHUB_ENV
+
+      - name: Run patch regression tests
+        shell: pwsh
+        run: dotnet run --project tests/PatchTest -c Release
+
+      - name: Build plugin package
+        shell: pwsh
+        run: |
+          $options = @{ DalamudLibPath = $env:DALAMUD_LIB_PATH }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.ReleaseTag = $env:GITHUB_REF_NAME }
+          ./scripts/package.ps1 @options
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: lithiumxiv-package
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/LithiumXIV.zip
+            dist/repo.json
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'FirstMelody/LithiumXIV'
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: lithiumxiv-release
+      cancel-in-progress: false
+    steps:
+      - name: Check out main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm the release is on main
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor $env:GITHUB_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Release tags must point to a commit on main.' }
+
+      - name: Download verified package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: lithiumxiv-package
+          path: ${{ runner.temp }}/lithiumxiv-package
+
+      - name: Publish release and update plugin index
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'lithiumxiv-package'
+          ./scripts/publish-release.ps1 -ArtifactDir $artifact -Repository $env:GITHUB_REPOSITORY -ReleaseTag $env:GITHUB_REF_NAME

@@ -12,7 +12,7 @@ namespace LithiumXIV;
 public sealed unsafe class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.4.1";
+    private static readonly string Version = $"v{typeof(Plugin).Assembly.GetName().Version!.ToString(3)}";
     private const string CommandUsage = "/fopt [status | all on/off | workers <1..14|on|off> | spin <0..20000|on|off> | notifier <on|off|scan> | font <on|tail|off|clear>]";
 
     // Verified RVAs for FFXIV CN 2026.11.25.0000.0000 (guarded by exact byte signatures)
