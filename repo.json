@@ -1,0 +1,30 @@
+[
+    {
+        "Author":  "FirstMelody",
+        "Name":  "LithiumXIV",
+        "InternalName":  "LithiumXIV",
+        "RepoUrl":  "https://github.com/FirstMelody/LithiumXIV",
+        "IconUrl":  "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
+        "AssemblyVersion":  "2.4.1.0",
+        "Description":  "FFXIV 国服 2026.11.25.0000.0000 客户端的主线程优化测试版。包含线程池唤醒限流与短自旋、渲染资源链表紧凑遍历、字体哈希查找快路径。加载时校验客户端映像和原始指令。\n使用 /fopt status 查看模块状态，使用 /fopt all off 暂停优化。",
+        "Punchline":  "FFXIV 引擎主线程原生优化 (线程池 + 渲染链表 + 字体查找)",
+        "ApplicableVersion":  "2026.11.25.0000.0000",
+        "Tags":  [
+                     "performance",
+                     "fps",
+                     "optimization",
+                     "font"
+                 ],
+        "DalamudApiLevel":  15,
+        "LoadRequiredState":  0,
+        "LoadSync":  false,
+        "CanUnloadAsync":  false,
+        "LoadPriority":  0,
+        "AcceptsFeedback":  false,
+        "DownloadLinkInstall":  "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.4.1/LithiumXIV.zip",
+        "DownloadLinkUpdate":  "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.4.1/LithiumXIV.zip",
+        "IsHide":  false,
+        "IsTestingExclusive":  false,
+        "LastUpdate":  1797008373
+    }
+]
