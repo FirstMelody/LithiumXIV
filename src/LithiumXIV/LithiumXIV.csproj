@@ -8,7 +8,7 @@
     <Optimize>true</Optimize>
     <Version>2.4.1</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <DalamudLibPath Condition="'$(DalamudLibPath)' == '' and Exists('$(APPDATA)\XIVLauncherCN\addon\Hooks\26-12-12-01\Dalamud.dll')">$(APPDATA)\XIVLauncherCN\addon\Hooks\26-12-12-01</DalamudLibPath>
+    <!-- XIVLauncherCN copies the build it installed from RELEASE into Hooks\dev. -->
     <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(APPDATA)\XIVLauncherCN\addon\Hooks\dev</DalamudLibPath>
   </PropertyGroup>
 
@@ -20,7 +20,22 @@
     <None Update="LithiumXIV.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Dalamud's assembly major version is its API level; the manifest must target the same level. -->
+  <Target Name="VerifyDalamudApiLevel" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_DalamudReference Include="@(ReferencePath)" Condition="'%(Filename)' == 'Dalamud'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_DalamudFusionName>@(_DalamudReference->'%(FusionName)')</_DalamudFusionName>
+      <_DalamudMajor>$([System.Text.RegularExpressions.Regex]::Match('$(_DalamudFusionName)', 'Version=(\d+)\.').Groups[1].Value)</_DalamudMajor>
+      <_ManifestApiLevel>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/LithiumXIV.json')), '"DalamudApiLevel"\s*:\s*(\d+)').Groups[1].Value)</_ManifestApiLevel>
+    </PropertyGroup>
+    <Error Condition="'$(_DalamudMajor)' == '' or '$(_ManifestApiLevel)' == ''" Text="Could not read the Dalamud API level from '$(_DalamudFusionName)' or LithiumXIV.json." />
+    <Error Condition="'$(_DalamudMajor)' != '$(_ManifestApiLevel)'" Text="Dalamud in '$(DalamudLibPath)' is API $(_DalamudMajor), but LithiumXIV.json declares DalamudApiLevel $(_ManifestApiLevel)." />
+    <Message Importance="high" Text="Dalamud API $(_DalamudMajor): $(_DalamudFusionName)" />
+  </Target>
+
   <Target Name="VerifyDalamudReference" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(DalamudLibPath)/Dalamud.dll')" Text="Dalamud.dll was not found. Set DalamudLibPath to your Dalamud installation directory." />
+    <Error Condition="!Exists('$(DalamudLibPath)/Dalamud.dll')" Text="Dalamud.dll was not found in '$(DalamudLibPath)'. Start XIVLauncherCN once, or run scripts/fetch-dalamud.ps1 and pass the printed directory as DalamudLibPath." />
   </Target>
 </Project>

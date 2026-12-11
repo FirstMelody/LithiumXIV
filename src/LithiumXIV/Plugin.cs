@@ -13,7 +13,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
     private static readonly string Version = $"v{typeof(Plugin).Assembly.GetName().Version!.ToString(3)}";
-    private const string CommandUsage = "/fopt [status | all on/off | workers <1..14|on|off> | spin <0..20000|on|off> | notifier <on|off|scan> | font <on|tail|off|clear>]";
+    private const string CommandUsage = "/fopt [status | all on/off | workers <1..16|on|off> | spin <0..50000|on|off> | notifier <on|off|scan> | font <on|tail|off|clear>]";
 
     // Verified RVAs for FFXIV CN 2026.11.25.0000.0000 (guarded by exact byte signatures)
     private const int SupportedImageSize = 0x03812000;
@@ -524,7 +524,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (val == "on") this.wakeCfg->Enabled = 1;
                 else if (val == "off") this.wakeCfg->Enabled = 0;
                 else if (int.TryParse(val, out int n) && n >= 1 && n <= 16) { this.wakeCfg->MaxActiveWorkers = n; this.wakeCfg->Enabled = 1; }
-                else { this.chatGui.Print("用法: /fopt workers <1..14 | on | off>"); return; }
+                else { this.chatGui.Print("用法: /fopt workers <1..16 | on | off>"); return; }
                 this.wakeCfg->TotalCalls = 0;
                 this.wakeCfg->SetEventCalls = 0;
                 this.PrintStatus();
@@ -535,7 +535,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (val == "on") this.spinCfg->Enabled = 1;
                 else if (val == "off") this.spinCfg->Enabled = 0;
                 else if (int.TryParse(val, out int sp) && sp >= 0 && sp <= 50000) { this.spinCfg->SpinIterations = sp; this.spinCfg->Enabled = sp > 0 ? 1 : 0; }
-                else { this.chatGui.Print("用法: /fopt spin <0..20000 | on | off> (推荐 2000~6000)"); return; }
+                else { this.chatGui.Print("用法: /fopt spin <0..50000 | on | off> (推荐 2000~6000)"); return; }
                 this.spinCfg->SpinSaves = 0;
                 this.spinCfg->KernelSleeps = 0;
                 this.wakeCfg->TotalCalls = 0;

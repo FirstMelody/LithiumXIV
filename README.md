@@ -36,11 +36,17 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 ## 构建与发布
 
-本地构建使用 Windows x64、.NET 10 SDK 和 Dalamud API 15。项目优先使用国服启动器的本地 Dalamud 目录。其他安装位置可传入 `DalamudLibPath`。
+本地构建使用 Windows x64、.NET 10 SDK 和 Dalamud API 15。项目默认引用国服启动器的 `%APPDATA%\XIVLauncherCN\addon\Hooks\dev`，启动器每次更新 Dalamud 都会同步这个目录。其他安装位置可传入 `DalamudLibPath`。
 
 ```powershell
 dotnet run --project .\tests\PatchTest -c Release
 .\scripts\package.ps1 -DalamudLibPath "C:\path\to\Dalamud"
+```
+
+`scripts/fetch-dalamud.ps1` 按 <https://dalamud-dis.atmoomen.top/RELEASE> 下载当前国服 Dalamud，并用同版本的 `hashes.json` 校验解压后的文件。GitHub Actions 每次构建都用它取引用，不再固定 Dalamud 版本。
+
+```powershell
+.\scripts\fetch-dalamud.ps1 -Destination .\obj\dalamud-cn
 ```
 
 打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。测试覆盖补丁恢复、遍历期间列表变更和字体哈希冲突。
