@@ -142,6 +142,7 @@ internal static unsafe class NativeMem
     {
         const long Gran = 0x10000;
         const long MaxReach = 0x7FE00000; // stay well inside +-2 GiB
+        if (size == 0 || size > MaxReach) return 0;
         long lo = (long)imageHigh - MaxReach;
         long hi = (long)imageLow + MaxReach - (long)size;
         nuint mbiSize = (nuint)sizeof(MEMORY_BASIC_INFORMATION);
@@ -167,24 +168,27 @@ internal static unsafe class NativeMem
         }
 
         // 2) search downward from the start of the image
-        a = AlignDown((long)imageLow - 1, Gran);
-        while (a > lo && a > 0x10000)
+        return AllocBelow(imageLow, lo, size, protect);
+    }
+
+    internal static nint AllocBelow(nint imageLow, long lo, nuint size, uint protect)
+    {
+        const long Gran = 0x10000;
+        if (size == 0) return 0;
+        // VirtualQuery describes the pages FROM the queried page upward.
+        // Query a possible allocation start, not the last byte of a gap.
+        long a = AlignDown((long)imageLow - (long)size, Gran);
+        while (a >= lo && a >= Gran)
         {
-            if (VirtualQuery((nint)a, out var mbi, mbiSize) == 0) break;
-            long regStart = (long)mbi.BaseAddress;
-            long regEnd = regStart + (long)mbi.RegionSize;
-            if (mbi.State == MEM_FREE)
+            if (VirtualQuery((nint)a, out var mbi, (nuint)sizeof(MEMORY_BASIC_INFORMATION)) == 0) break;
+            if (mbi.State == MEM_FREE && mbi.RegionSize >= size)
             {
-                long top = Math.Min(a + 1, regEnd);
-                long cand = AlignDown(top - (long)size, Gran);
-                if (cand >= regStart && cand >= lo)
-                {
-                    nint p = VirtualAlloc((nint)cand, size, MEM_COMMIT | MEM_RESERVE, protect);
-                    if (p != 0) return p;
-                }
+                nint p = VirtualAlloc((nint)a, size, MEM_COMMIT | MEM_RESERVE, protect);
+                if (p != 0) return p;
             }
-            if (regStart <= 0) break;
-            a = regStart - 1;
+            long baseAddress = (long)mbi.AllocationBase;
+            a = baseAddress > 0 && baseAddress <= a
+                ? AlignDown(baseAddress - (long)size, Gran) : a - Gran;
         }
 
         return 0;

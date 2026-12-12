@@ -7,3 +7,5 @@ dist/
 *.etl
 *.etlx
 *.dmp
+/stubsrc/*.bin
+/stubsrc/*.o

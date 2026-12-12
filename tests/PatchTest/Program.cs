@@ -3,7 +3,7 @@ using LithiumXIV;
 
 // Functional tests for the patch/stub design, run against copies of the real game code bytes
 // (same instructions, same alignment of the patched regions) living in a fake "game image".
-internal static unsafe class Program
+internal static unsafe partial class Program
 {
     [DllImport("kernel32.dll")] private static extern nint CreateEventW(nint a, int manual, int init, nint name);
     [DllImport("kernel32.dll")] private static extern int SetEvent(nint h);
@@ -57,6 +57,17 @@ internal static unsafe class Program
     private static int Main(string[] args)
     {
         dump = args.Contains("--dump");
+        // A one-slot hole below a reserved region. This used to be skipped
+        // when the scanner queried only the last page in the hole.
+        nint gap = NativeMem.VirtualAlloc(0, 0x20000, NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
+        if (gap == 0 || !NativeMem.VirtualFree(gap, 0, NativeMem.MEM_RELEASE)) return 1;
+        nint fence = NativeMem.VirtualAlloc(gap+0x10000, 0x10000, NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
+        if (fence == 0) return 1;
+        var below = NativeMem.AllocBelow(gap+0x20000, (long)gap, 0x4000, NativeMem.PAGE_READWRITE);
+        Check("AllocBelow finds the last aligned slot below a reservation", below == gap);
+        Check("AllocBelow respects the lower bound", NativeMem.AllocBelow(fence, (long)gap+1, 0x4000, NativeMem.PAGE_READWRITE)==0);
+        if (below != 0) NativeMem.VirtualFree(below,0,NativeMem.MEM_RELEASE);
+        NativeMem.VirtualFree(fence,0,NativeMem.MEM_RELEASE);
         G = NativeMem.VirtualAlloc(0, 0x10000, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_EXECUTE_READWRITE);
         page = NativeMem.AllocNear(G, G + 0x10000, 0x4000, NativeMem.PAGE_EXECUTE_READWRITE);
         long dist = Math.Abs((long)page - (long)G);
@@ -70,11 +81,36 @@ internal static unsafe class Program
         Check("resolved Windows event APIs", *(nint*)(G + 0x100) != 0 && *(nint*)(G + 0x108) != 0);
         if (failures != 0) return 1;
 
+        if (args.Contains("--only253") && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FOPT_GAME_EXE")))
+            throw new InvalidOperationException("--only253 requires FOPT_GAME_EXE");
+        Run253();
+        if (args.Contains("--only253")) return failures;
         TestWorkerSpin();
         TestWakeWorkers();
         TestNotifier();
         TestBarrier();
+        var stamps = Enumerable.Range(0,101).Select(i=>(long)i*(i+1)/2).Append(-1L).ToArray();
+        var stat = FrameStats.Compute(stamps,101,1000);
+        Check("frame percentiles", stat.P95==95 && stat.P99==99 && stat.Max==100);
+        Check("throughput uses elapsed time", Math.Abs(stat.Fps-100000d/5050)<1e-8);
+        Check("one interval", FrameStats.Compute(new long[]{10,20},2,1000)==(100,10,10,10,0,0));
+        Check("2511 completed intervals only", stat.Over60==84 && stat.Over50==80);
+        var edges=FrameStats.Compute(new long[]{0,50,101,161,222,9999},5,3000);
+        Check("2511 exact 60 and 50 Hz budgets excluded",edges.Over60==3 && edges.Over50==1);
+        Check("2511 disabled spin retains no reported duration",FrameStats.SpinMicros(0,148938,2978.8)==0);
+        Check("2511 iteration and uncalibrated modes",FrameStats.SpinMicros(1,0,2978)==-1 && FrameStats.SpinMicros(1,800,0)==-1);
+        Check("2511 TSC rounding",FrameStats.SpinMicros(1,74469,2978.8)==25 && FrameStats.SpinMicros(1,148938,2978.8)==50);
+        try { FrameStats.Compute(new long[]{10,9},2,1000); Check("non-monotone",false); }
+        catch(ArgumentException){ Check("non-monotone",true); }
         TestFontMap();
+        TestWakeChain();
+        TestWakeChain(2);
+        *(int*)(page+0x1D0)=1;
+        TestWakeChain();
+        TestWakeChain(2);
+        *(int*)(page+0x1D0)=0;
+        TestTscSpin();
+        TestUnwindAndCbReuse();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} TEST(S) FAILED");
         return failures == 0 ? 0 : 1;
@@ -127,7 +163,7 @@ internal static unsafe class Program
         }
 
         // ---------- NEW design ----------
-        nint stub = PlaceStub("WorkerSpin", StubBuilders.BuildWorkerSpinStub((ulong)spinCfg, (ulong)(region + 30)));
+        nint stub = PlaceStub("WorkerSpin", StubBuilders.BuildWorkerSpinStub((ulong)spinCfg, (ulong)page, (ulong)(region + 30), (ulong)(page+0x1D0)));
         var jmp = NativeMem.MakeJmpRel32(region, stub, out bool inRange);
         Check("jmp rel32 in range", inRange);
         Check("wrong expected bytes are rejected", !NativeMem.TryAtomicPatch(region, jmp, jmp, out _) && NativeMem.VerifyBytes(region, origRegion));
@@ -208,7 +244,7 @@ internal static unsafe class Program
         nint tramp = PlaceStub("WakeTrampoline", NativeMem.BuildTrampolineBytes(target, origBytes));
         wake->Enabled = 1; wake->MaxActiveWorkers = 6; wake->OrigTrampoline = (ulong)tramp;
         wake->SetEventIatAddr = (ulong)(G + 0x108);
-        nint stub = PlaceStub("WakeWorkers", StubBuilders.BuildWakeWorkersStub((ulong)wake, (ulong)spin));
+        nint stub = PlaceStub("WakeWorkers", StubBuilders.BuildWakeWorkersStub((ulong)wake, (ulong)spin, (ulong)(page+0x1D0)));
         var jmp = NativeMem.MakeJmpRel32(target, stub, out _);
         Check("atomic jmp patch", NativeMem.TryAtomicPatch(target, jmp, null, out _));
 
@@ -218,6 +254,31 @@ internal static unsafe class Program
         Check("ForceExitSpin reset to 0 by WakeWorkers", spin->ForceExitSpin == 0);
         Check("stats counted", wake->TotalCalls == 1 && wake->SetEventCalls == 6, $"(calls={wake->TotalCalls}, setevent={wake->SetEventCalls})");
 
+        var mode = (int*)(page+0x1D0);
+        mode[0] = 1;
+        Check("CAS still signals sleeping workers", Run() == 6);
+        for(int i=0;i<N;i++) *(int*)(ws[i]+0x38)=i<3 ? 1 : i==3 ? 2 : 0;
+        *(byte*)(ws[1]+0x35)=1;
+        ((delegate* unmanaged<nint, void>)target)(tq);
+        Check("CAS only counts eligible active transitions", *(long*)(mode+2)==2);
+        Check("CAS skips disabled worker and preserves saturation", *(int*)(ws[0]+0x38)==2 && *(int*)(ws[1]+0x38)==1 && *(int*)(ws[2]+0x38)==2 && *(int*)(ws[3]+0x38)==2);
+        bool signalledCorrectly = true;
+        for(int i=0;i<N;i++) signalledCorrectly &= (WaitForSingleObject(evs[i],0)==0)==(i>=4 && i<7);
+        Check("CAS mixed batch signals exactly three sleepers",signalledCorrectly);
+        *(byte*)(ws[1]+0x35)=0;
+        foreach (int direct in new[]{1,2})
+        foreach (int cap in new[]{1,2,3,6,14,16})
+        {
+            wake->ChainEnabled = direct;
+            wake->MaxActiveWorkers = cap;
+            wake->ChainPending = 0;
+            int expected = Math.Min(N,cap);
+            int got = Run();
+            Check($"relay direct={direct} cap={cap} signals and tokens", got==Math.Min(direct,expected) && wake->ChainPending==expected-got);
+        }
+        wake->ChainEnabled = wake->ChainPending = 0;
+        wake->MaxActiveWorkers = 6;
+        mode[0]=0;
         wake->Enabled = 0;
         Check("disabled -> trampoline runs the ORIGINAL function (14)", Run() == N);
 
@@ -379,13 +440,23 @@ internal static unsafe class Program
         var spin = (WorkerSpinConfig*)(page + 0x40);
         Check("original call returns 7", Call() == 7);
 
-        nint stub = PlaceStub("BarrierSleep", StubBuilders.BuildBarrierSleepStub((ulong)spin, (ulong)sleep0));
+        nint stub = PlaceStub("BarrierSleep", StubBuilders.BuildBarrierSleepStub((ulong)spin, (ulong)sleep0, (ulong)(page + 0x1C8)));
         spin->ForceExitSpin = 0; spin->BarrierCalls = 0;
         var newRel = BitConverter.GetBytes((int)(stub - (callSite + 5)));
         var oldRel = BitConverter.GetBytes((int)(sleep0 - (callSite + 5)));
         Check("atomic rel32 patch", NativeMem.TryAtomicPatch(callSite + 1, newRel, oldRel, out _));
         Check("patched call still returns 7 (tail-jumps to Sleep0)", Call() == 7);
         Check("ForceExitSpin set + counted", spin->ForceExitSpin == 1 && spin->BarrierCalls == 1);
+        var wait = (int*)(page + 0x1C8);
+        wait[0] = 1; wait[1] = 0;
+        Check("already waiting yields", Call() == 7 && wait[1] == 0);
+        spin->ForceExitSpin = 0;
+        Check("first wait only pauses", Call() == 0 && wait[1] == 1 && spin->ForceExitSpin == 1);
+        Check("second wait yields", Call() == 7 && spin->BarrierCalls == 3 && wait[1] == 1);
+        spin->ForceExitSpin = 0;
+        Check("next wake rearms first pause", Call() == 0 && wait[1] == 2);
+        wait[0] = 0; spin->ForceExitSpin = 0;
+        Check("off yields immediately", Call() == 7 && wait[1] == 2);
         Check("atomic restore", NativeMem.TryAtomicPatch(callSite + 1, oldRel, newRel, out _));
         spin->ForceExitSpin = 0;
         Check("restored call returns 7 and leaves flag alone", Call() == 7 && spin->ForceExitSpin == 0);

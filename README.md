@@ -15,24 +15,34 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 3. 输入 `/xlplugins`，在可用插件中搜索 **LithiumXIV** 并安装。进游戏后用 `/fopt status` 核对各模块。
 
-## 优化内容
+## 2.5.12 公开测试版
 
-- 线程池唤醒限流和 worker 短自旋。
-- 渲染帧尾 Notifier 活跃节点的紧凑遍历。
-- 字体哈希表的 32 位键查找快路径，从当前哈希桶读取节点。
+- 默认启用工作线程唤醒限流、单路接力和短自旋。初始上限为 6 个活跃工作线程，校准成功时最多自旋 25 微秒。双路接力可选。多个线程同时尝试唤醒同一目标时，只有成功的一方增加计数。
+- 默认启用绘制缓冲复用、单任务唤醒、渲染资源链表紧凑遍历和字体查找优化。骨骼同步快路径需要 AVX。各项功能以 `/fopt status` 为准。
+- 远处和视野外玩家姿势降频、渲染命令排序、四路缓冲暂存和姿势批量复制可单独打开。姿势降频可能降低远处人物的动作流畅度，战斗、副本及拍照等场景会暂停降频。
+- 从 2.4.1 升级时请注意，`spin` 的数值单位改为微秒，旧式循环次数用 `spin iter` 设置。请勿同时运行使用同一命令的开发版。更新客户端后若映像或指令校验失败，插件会跳过相应补丁。避免频繁热重载，已发布的原生代码页和未取回的缓冲可能保留至游戏退出。
 
-插件在应用补丁前验证客户端映像和原始指令。客户端更新后，需要等待对应版本的适配。性能收益取决于场景和机器，比较时可在同一场景切换单项优化并记录帧时间。
+## 同场景对照
+
+保持前台、镜头、帧率上限和其他插件不变。先用 `/fopt bench 5` 记录当前配置，再切换单项并重复测量。每轮先预热 0.75 秒。切换区域或配置会取消测量。FPS、P95 和 P99 来自框架回调间隔，后两项以毫秒计，越低越好。over60 和 over50 分别统计超过 16.67 和 20 毫秒的帧数。mainMs 和 cpuMs 分别为每帧主线程和整个进程的 CPU 用时。wake 和 relay 按每帧的唤醒调用次数计。
 
 ## 命令
 
 | 命令 | 用途 |
 | --- | --- |
-| `/fopt status` | 查看模块状态和计数 |
-| `/fopt all on` / `off` | 启用或暂停全部优化 |
-| `/fopt workers <线程数\|on\|off>` | 配置线程池唤醒上限 |
-| `/fopt spin <次数\|on\|off>` | 配置 worker 短自旋 |
-| `/fopt notifier <on\|off\|scan>` | 切换渲染链表优化或读取节点数 |
-| `/fopt font <on\|tail\|off\|clear>` | 切换整桶、仅桶尾或原版查找，也可重置统计 |
+| `/fopt status` / `/fopt probe` | 显示模块状态或把人群与渲染计数写入日志 |
+| `/fopt bench <2..30 或 stop>` | 测量指定秒数或停止 |
+| `/fopt all on` / `off` | 启用含姿势降频和批量复制在内的优化或全部暂停。重新启用与加载默认值不同 |
+| `/fopt workers <1..16 或 on/off>` | 设置活跃线程上限 |
+| `/fopt chain <on/dual/off>` | 单路、双路接力或由调用方直接唤醒 |
+| `/fopt spin <微秒或 on/off>` / `/fopt spin iter <次数>` | 配置工作线程短自旋 |
+| `/fopt wait`、`cas`、`drain`、`single` 后接 `on/off` | 首次等待短停、唤醒计数合并、重复自旋控制和单任务优化 |
+| `/fopt cb <on/off/stats/clear>` / `/fopt ways <on/off>` | 切换绘制缓冲复用、统计或四路暂存 |
+| `/fopt lod`、`cull` 后接 `on/off` | 远处或视野外玩家姿势降频 |
+| `/fopt pose <on/off>` / `/fopt copy <on/off/local/bind/stats>` | 骨骼同步和姿势复制实验 |
+| `/fopt gather <on/legacy/off>` | 自适应排序、固定排序或关闭 |
+| `/fopt notifier <on/paired/legacy/off/scan>` | 切换渲染链表优化或读取节点数 |
+| `/fopt font <on/tail/off/clear>` | 切换整桶、仅桶尾或原版查找，也可重置统计 |
 
 ## 构建与发布
 
@@ -40,6 +50,7 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 ```powershell
 dotnet run --project .\tests\PatchTest -c Release
+dotnet run --project .\tests\NotifierTest -c Release
 .\scripts\package.ps1 -DalamudLibPath "C:\path\to\Dalamud"
 ```
 
@@ -49,13 +60,15 @@ dotnet run --project .\tests\PatchTest -c Release
 .\scripts\fetch-dalamud.ps1 -Destination .\obj\dalamud-cn
 ```
 
-打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。测试覆盖补丁恢复、遍历期间列表变更和字体哈希冲突。
+打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。独立测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 PatchTest，可额外验证依赖客户端的路径。未设置时会明确跳过这些测试。
+
+汇编源码和生成器在 `stubsrc/`。修改后请在该目录使用 Python 3 和面向 Windows x64 的 GNU binutils 运行 `python gen.py`，提交同步生成的 `src/LithiumXIV/GeneratedStubs.cs`。
 
 推送 `main` 或提交 Pull Request 后，[GitHub Actions](https://github.com/FirstMelody/LithiumXIV/actions/workflows/build-release.yml) 会构建、测试并保存 ZIP。发布时，把版本标签推送到与 `main` 一致的提交。
 
 ```powershell
-git tag v2.4.2
-git push origin v2.4.2
+git tag v2.5.12
+git push origin v2.5.12
 ```
 
 Workflow 从标签生成插件版本，测试通过后上传 GitHub 预发布版。ZIP 的 SHA-256 校验通过后，Workflow 更新 `main` 上的第三方插件索引。

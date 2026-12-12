@@ -12,6 +12,9 @@
   <ItemGroup>
     <Compile Include="../../src/LithiumXIV/NativeEmitter.cs" Link="NativeEmitter.cs" />
     <Compile Include="../../src/LithiumXIV/StubBuilders.cs" Link="StubBuilders.cs" />
+    <Compile Include="../../src/LithiumXIV/FrameStats.cs" Link="FrameStats.cs" />
+    <Compile Include="../../src/LithiumXIV/GeneratedStubs.cs" Link="GeneratedStubs.cs" />
+    <Compile Include="../../src/LithiumXIV/UnwindRegistrar.cs" Link="UnwindRegistrar.cs" />
     <PackageReference Include="Iced" Version="1.22.0" />
   </ItemGroup>
 </Project>

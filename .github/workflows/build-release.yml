@@ -34,6 +34,10 @@ jobs:
         shell: pwsh
         run: dotnet run --project tests/PatchTest -c Release
 
+      - name: Check notifier order and output guards
+        shell: pwsh
+        run: dotnet run --project tests/NotifierTest -c Release
+
       - name: Build plugin package
         shell: pwsh
         run: |

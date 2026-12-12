@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace LithiumXIV;
@@ -10,15 +11,19 @@ internal struct WakeWorkersConfig
     [FieldOffset(0x04)] public int MaxActiveWorkers;
     [FieldOffset(0x08)] public ulong SetEventIatAddr;
     [FieldOffset(0x10)] public long TotalCalls;
-    [FieldOffset(0x18)] public long SetEventCalls;
+    [FieldOffset(0x18)] public long SetEventCalls;      // SetEvent issued by the waking thread itself
     [FieldOffset(0x20)] public ulong OrigTrampoline;
+    [FieldOffset(0x28)] public int ChainEnabled;         // 0 direct, 1 single relay, 2 dual relay
+    [FieldOffset(0x2C)] public int ChainPending;         // sleepers handed to the woken worker
+    [FieldOffset(0x30)] public ulong QueuePtr;           // TaskQueue* of the last wake, scanned by relays
+    [FieldOffset(0x38)] public long ChainWakes;          // SetEvent issued by woken workers
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 64)]
 internal struct WorkerSpinConfig
 {
     [FieldOffset(0x00)] public int Enabled;
-    [FieldOffset(0x04)] public int SpinIterations;      // ~4000 pause iterations ≈ 200 us
+    [FieldOffset(0x04)] public int SpinIterations;      // pause iterations when SpinTicks == 0
     [FieldOffset(0x08)] public ulong QueueHeadAddr;      // base + 0x28F89BC
     [FieldOffset(0x10)] public ulong QueueTailAddr;      // base + 0x28F89B8
     [FieldOffset(0x18)] public ulong WaitForSingleIat;   // base + 0x210A688
@@ -26,6 +31,33 @@ internal struct WorkerSpinConfig
     [FieldOffset(0x28)] public long KernelSleeps;        // fell through to WaitForSingleObject
     [FieldOffset(0x30)] public int ForceExitSpin;        // 1 while the main thread waits at the idle barrier; reset by WakeWorkers
     [FieldOffset(0x34)] public int BarrierCalls;         // number of barrier Sleep(0) calls observed
+    [FieldOffset(0x38)] public ulong SpinTicks;          // TSC ticks to spin (wall-clock spin); 0 = iteration mode
+}
+
+/// <summary>Per-draw staging buffer reuse in 0x21DA50 / 0x232080 (free + alloc under one global allocator lock).</summary>
+[StructLayout(LayoutKind.Explicit, Size = 128)]
+internal struct CbReuseConfig
+{
+    [FieldOffset(0x00)] public int Enabled;
+    [FieldOffset(0x04)] public int Stats;
+    [FieldOffset(0x08)] public ulong AllocHolderAddr;    // base + 0x28FE958 (object whose +0x10 is the allocator)
+    [FieldOffset(0x10)] public ulong ExpectedVtable;     // base + 0x2153BB8 (small-block allocator)
+    [FieldOffset(0x18)] public long SmallHits;
+    [FieldOffset(0x20)] public long Misses;
+    [FieldOffset(0x28)] public long NoOld;
+    [FieldOffset(0x30)] public long LargeHits;
+    [FieldOffset(0x38)] public int StashEnabled;         // commit parks uploaded blocks, Map takes them back
+    [FieldOffset(0x40)] public ulong StashTable;         // StashSlots x {buffer, block}, 16-byte aligned
+    [FieldOffset(0x48)] public long StashPuts;
+    [FieldOffset(0x50)] public long StashTakes;
+    [FieldOffset(0x58)] public long StashEvicts;
+    [FieldOffset(0x60)] public ulong WrapperVtable;      // base + 0x2153C58 (counting wrapper the holder actually points to)
+    [FieldOffset(0x68)] public ulong WrapperInner;       // offset of the small-block allocator inside the wrapper (0x90)
+    [FieldOffset(0x70)] public long VtableMisses;
+
+    [FieldOffset(0x78)] public int FourWay; // allow placement in adjacent slots on collision
+    [FieldOffset(0x7C)] public int SearchPeers; // sticky so switching back can drain parked blocks
+    public const int StashSlots = 4096;                  // fixed by the stubs' hash (>> 52)
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 96)]
@@ -41,6 +73,7 @@ internal struct NotifierCompactConfig
     [FieldOffset(0x30)] public int ActiveLoop2Count;
     [FieldOffset(0x34)] public int TotalListCount;
     [FieldOffset(0x38)] public int Walking;
+    [FieldOffset(0x40)] public long RebuildCount;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 64)]
@@ -67,165 +100,107 @@ internal struct FontMapConfig
 /// </summary>
 internal static class StubBuilders
 {
-    /// <summary>
-    /// 1A. Native replacement for 0x00610B0(TaskQueue* rcx): cap active/woken worker count.
-    /// Also clears ForceExitSpin so workers may spin again for the next batch.
-    /// Entered via "jmp rel32" at function entry (rsp % 16 == 8, return address on top).
-    /// </summary>
-    public static byte[] BuildWakeWorkersStub(ulong cfgAddr, ulong spinCfgAddr)
+    public static byte[] Single(ulong cfg, ulong image) => Fill(GeneratedStubs.Single,
+        (GeneratedStubs.Single_SingleCfg,cfg), (GeneratedStubs.Single_Skip,image+0x619C3),
+        (GeneratedStubs.Single_Recheck,image+0x619AB), (GeneratedStubs.Single_Cont,image+0x6192F),
+        (GeneratedStubs.Single_Back,image+0x618FF), (GeneratedStubs.Single_Epilog,image+0x6197A));
+
+    public static byte[] Pose(ulong cfg, ulong image) => Fill(GeneratedStubs.Pose,
+        (GeneratedStubs.Pose_PoseCfg,cfg), (GeneratedStubs.Pose_Epilog,image+0x1EFD054),
+        (GeneratedStubs.Pose_Back,image+0x1EFCED6), (GeneratedStubs.Pose_Skip,image+0x1EFD058));
+
+    public static byte[] LocalCopy(ulong cfg, ulong image) => Fill(GeneratedStubs.LocalCopy,
+        (GeneratedStubs.LocalCopy_Crowd,cfg), (GeneratedStubs.LocalCopy_Crowd2,cfg),
+        (GeneratedStubs.LocalCopy_Back,image+0x1EFCB40), (GeneratedStubs.LocalCopy_Epilog,image+0x1EFCB73));
+
+    public static byte[] BindCopy(ulong cfg, ulong image) => Fill(GeneratedStubs.BindCopy,
+        (GeneratedStubs.BindCopy_Crowd,cfg), (GeneratedStubs.BindCopy_Crowd2,cfg),
+        (GeneratedStubs.BindCopy_Back,image+0x1EFDA80), (GeneratedStubs.BindCopy_Epilog,image+0x1EFDAC0));
+
+    public static byte[] Sample(ulong cfg, ulong image) => Fill(GeneratedStubs.Sample,
+        (GeneratedStubs.Sample_Crowd,cfg),(GeneratedStubs.Sample_ClockFn,image+0x2078E0),
+        (GeneratedStubs.Sample_Skip,image+0x25D7B1),(GeneratedStubs.Sample_Back,image+0x25D5D6));
+    public static byte[] Finish(ulong cfg, ulong image) => Fill(GeneratedStubs.Finish,
+        (GeneratedStubs.Finish_Crowd,cfg),(GeneratedStubs.Finish_Back,image+0x258E45));
+    public static byte[] Gather(ulong cfg, ulong image) => Fill(GeneratedStubs.Gather,
+        (GeneratedStubs.Gather_Crowd,cfg),(GeneratedStubs.Gather_Epilog,image+0x23BDA5),(GeneratedStubs.Gather_Epilog2,image+0x23BDA5),
+        (GeneratedStubs.Gather_Back,image+0x23BC4E));
+
+    private static byte[] Fill(byte[] template, params (int Offset, ulong Value)[] holes)
     {
-        var a = new Asm64();
-
-        a.MovImm64(0, spinCfgAddr);
-        a.Emit(0xC7, 0x40, 0x30, 0x00, 0x00, 0x00, 0x00); // mov dword ptr [rax + 0x30], 0   (ForceExitSpin = 0)
-
-        a.MovImm64(0, cfgAddr);
-        a.Emit(0x83, 0x78, 0x00, 0x00);       // cmp dword ptr [rax], 0
-        a.JccRel32(0x84, "fallback");
-
-        // 6 pushes(48) + ret(8) + sub rsp,0x28(40) = 96B (16-aligned + 32B shadow space)
-        a.Emit(0x53);                         // push rbx
-        a.Emit(0x55);                         // push rbp
-        a.Emit(0x56);                         // push rsi
-        a.Emit(0x57);                         // push rdi
-        a.Emit(0x41, 0x54);                   // push r12
-        a.Emit(0x41, 0x55);                   // push r13
-        a.Emit(0x48, 0x83, 0xEC, 0x28);       // sub rsp, 0x28
-
-        a.Emit(0x49, 0x89, 0xC4);             // mov r12, rax (cfg)
-        a.Emit(0x48, 0x89, 0xCF);             // mov rdi, rcx (TaskQueue*)
-        a.Emit(0x49, 0xFF, 0x44, 0x24, 0x10); // inc qword ptr [r12 + 0x10]
-
-        a.Emit(0x8B, 0x77, 0x10);             // mov esi, [rdi + 0x10] (workerCount)
-        a.Emit(0x85, 0xF6);                   // test esi, esi
-        a.JccRel32(0x8E, "done");
-
-        a.Emit(0x45, 0x8B, 0x6C, 0x24, 0x04); // mov r13d, [r12 + 0x04] (MaxActiveWorkers)
-        a.Emit(0x45, 0x85, 0xED);             // test r13d, r13d
-        a.JccRel32(0x8E, "done");
-
-        a.Emit(0x31, 0xDB);                   // xor ebx, ebx (i = 0)
-        a.Emit(0x31, 0xED);                   // xor ebp, ebp (activeCount = 0)
-
-        a.Label("loop");
-        a.Emit(0x44, 0x39, 0xED);             // cmp ebp, r13d
-        a.JccRel32(0x8D, "done");
-
-        a.Emit(0x48, 0x8B, 0x4F, 0x08);       // mov rcx, [rdi + 0x08]
-        a.Emit(0x48, 0x8B, 0x0C, 0xD9);       // mov rcx, [rcx + rbx*8]
-        a.Emit(0x80, 0x79, 0x35, 0x00);       // cmp byte ptr [rcx + 0x35], 0
-        a.JccRel32(0x85, "next");
-
-        a.Emit(0x31, 0xC0);                   // xor eax, eax
-        a.Emit(0xF0, 0x0F, 0xC1, 0x41, 0x38); // lock xadd [rcx + 0x38], eax
-        a.Emit(0x83, 0xF8, 0x02);             // cmp eax, 2
-        a.JccRel32(0x83, "already_awake");
-
-        a.Emit(0xB8, 0x01, 0x00, 0x00, 0x00); // mov eax, 1
-        a.Emit(0xF0, 0x0F, 0xC1, 0x41, 0x38); // lock xadd [rcx + 0x38], eax
-        a.Emit(0xFF, 0xC5);                   // inc ebp
-        a.Emit(0x85, 0xC0);                   // test eax, eax
-        a.JccRel32(0x85, "next");
-
-        a.Emit(0x49, 0xFF, 0x44, 0x24, 0x18); // inc qword ptr [r12 + 0x18] (SetEventCalls++)
-        a.Emit(0x48, 0x8B, 0x49, 0x40);       // mov rcx, [rcx + 0x40]
-        a.Emit(0x49, 0x8B, 0x44, 0x24, 0x08); // mov rax, [r12 + 0x08]
-        a.Emit(0xFF, 0x10);                   // call qword ptr [rax]
-        a.JmpRel32("next");
-
-        a.Label("already_awake");
-        a.Emit(0xFF, 0xC5);                   // inc ebp
-
-        a.Label("next");
-        a.Emit(0xFF, 0xC3);                   // inc ebx
-        a.Emit(0x39, 0xF3);                   // cmp ebx, esi
-        a.JccRel32(0x82, "loop");
-
-        a.Label("done");
-        a.Emit(0x48, 0x83, 0xC4, 0x28);
-        a.Emit(0x41, 0x5D);
-        a.Emit(0x41, 0x5C);
-        a.Emit(0x5F);
-        a.Emit(0x5E);
-        a.Emit(0x5D);
-        a.Emit(0x5B);
-        a.Emit(0xC3);
-
-        a.Label("fallback");
-        a.Emit(0xFF, 0x60, 0x20);             // jmp qword ptr [rax + 0x20] (trampoline: stolen first instruction + jmp func+5)
-
-        return a.FinalizeBytes();
+        var code = (byte[])template.Clone();
+        foreach (var (off, val) in holes)
+        {
+            if (BitConverter.ToUInt64(code, off) >> 16 != 0x5A5A5A5A5A5AUL)
+                throw new InvalidOperationException($"stub template hole 0x{off:X} is not a placeholder");
+            BitConverter.GetBytes(val).CopyTo(code, off);
+        }
+        return code;
     }
 
+    public static (byte Offset, byte Op, byte Info)[] ShiftUnwind((byte Offset, byte Op, byte Info)[] codes, int by) =>
+        codes.Select(c => (checked((byte)(c.Offset - by)), c.Op, c.Info)).ToArray();
+
     /// <summary>
-    /// 1B. Replacement for the 30-byte worker sleep sequence 0x0060230..0x006024E.
-    /// Entered via "jmp rel32" at the region start (rsp is call-aligned, shadow space owned by the enclosing function).
-    /// Entry: rsi = Worker*. Finishes with jmp backAddr (0x006024E) -- valid in both patched and original code.
+    /// 1A. Replacement for 0x00610B0(TaskQueue* rcx) (gen: wake.s). Caps active workers at MaxActiveWorkers and, with
+    /// ChainEnabled, signals up to one or two sleepers itself; further sleepers are counted in ChainPending and
+    /// woken by resumed workers. Disabled: jumps to the original before any push.
     /// </summary>
-    public static byte[] BuildWorkerSpinStub(ulong cfgAddr, ulong backAddr)
-    {
-        var a = new Asm64();
+    public static byte[] BuildWakeWorkersStub(ulong cfgAddr, ulong spinCfgAddr, ulong dispatch) =>
+        Fill(GeneratedStubs.Wake, (GeneratedStubs.Wake_Dispatch, dispatch), (GeneratedStubs.Wake_WakeCfg, cfgAddr), (GeneratedStubs.Wake_SpinCfg, spinCfgAddr));
 
-        a.MovImm64(8, cfgAddr);               // mov r8, cfgAddr
+    /// <summary>
+    /// 1B. Replacement for the 30-byte worker sleep sequence 0x0060230..0x006024E (gen: spin.s). rsi = Worker*.
+    /// Spins for SpinTicks TSC ticks (or SpinIterations pauses), then sleeps exactly like the original; after the
+    /// wait returns it relays pending wakes (see 1A). Finishes with jmp backAddr (0x006024E).
+    /// </summary>
+    public static byte[] BuildWorkerSpinStub(ulong cfgAddr, ulong wakeCfgAddr, ulong backAddr, ulong dispatch) =>
+        Fill(GeneratedStubs.WorkerSleep, (GeneratedStubs.WorkerSleep_Dispatch, dispatch), (GeneratedStubs.WorkerSleep_SpinCfg, cfgAddr), (GeneratedStubs.WorkerSleep_WakeCfg, wakeCfgAddr),
+            (GeneratedStubs.WorkerSleep_Back, backAddr), (GeneratedStubs.WorkerSleep_Back2, backAddr));
 
-        // Check Enabled & SpinIterations > 0
-        a.Emit(0x41, 0x83, 0x38, 0x00);       // cmp dword ptr [r8], 0
-        a.JccRel32(0x84, "go_sleep");
-        a.Emit(0x41, 0x8B, 0x48, 0x04);       // mov ecx, [r8 + 0x04] (SpinIterations)
-        a.Emit(0x85, 0xC9);                   // test ecx, ecx
-        a.JccRel32(0x8E, "go_sleep");
+    /// <summary>
+    /// 4. Replaces "mov rdx,[rbx+88h]" at 0x021DAAA inside 0x021DA50 (gen: cbreuse.s). rbx = buffer, edi = bytes.
+    /// Keeps the previous staging block when the allocator would hand out the same size class (small blocks) or the
+    /// old block is large enough and at most twice the request (large blocks), skipping free + alloc and their lock.
+    /// </summary>
+    public static byte[] BuildCbReuseStub(ulong cfgAddr, ulong epilogAddr, ulong contAddr) =>
+        Fill(GeneratedStubs.CbReuse, (GeneratedStubs.CbReuse_CbCfg, cfgAddr), (GeneratedStubs.CbReuse_CbCfg2, cfgAddr),
+            (GeneratedStubs.CbReuse_Epilog, epilogAddr), (GeneratedStubs.CbReuse_Cont, contAddr));
 
-        a.Emit(0x4D, 0x8B, 0x48, 0x08);       // mov r9,  [r8 + 0x08] (QueueHeadAddr)
-        a.Emit(0x4D, 0x8B, 0x50, 0x10);       // mov r10, [r8 + 0x10] (QueueTailAddr)
+    /// <summary>
+    /// 4b. Replaces "mov rdx,[rbx+88h]" at 0x02320F0 in the batch commit 0x0232080 (gen: commit.s), right after the
+    /// staging block was uploaded: parks it in the stash instead of freeing it; Map takes it back (see 4).
+    /// </summary>
+    public static byte[] BuildCbCommitStub(ulong cfgAddr, ulong freeAddr, ulong skipAddr, ulong backAddr) =>
+        Fill(GeneratedStubs.CbCommit, (GeneratedStubs.CbCommit_CbCfg, cfgAddr), (GeneratedStubs.CbCommit_FreeAt, freeAddr),
+            (GeneratedStubs.CbCommit_Skip, skipAddr), (GeneratedStubs.CbCommit_Back, backAddr));
 
-        a.Label("spin");
-        // If the main thread is waiting at the idle barrier -> stop spinning immediately so [worker+0x38] drops to 0
-        a.Emit(0x41, 0x83, 0x78, 0x30, 0x00); // cmp dword ptr [r8 + 0x30], 0
-        a.JccRel32(0x85, "go_sleep");         // jne go_sleep
-        // If head != tail -> new task arrived! Continue without sleeping
-        a.Emit(0x41, 0x8B, 0x01);             // mov eax, [r9]  (head)
-        a.Emit(0x41, 0x3B, 0x02);             // cmp eax, [r10] (tail)
-        a.JccRel32(0x85, "spin_saved");       // jne spin_saved
-        // If worker exit flag [rsi+0x34] != 0 -> leave
-        a.Emit(0x80, 0x7E, 0x34, 0x00);       // cmp byte ptr [rsi + 0x34], 0
-        a.JccRel32(0x85, "done");             // jne done
-        a.Emit(0xF3, 0x90);                   // pause
-        a.Emit(0xFF, 0xC9);                   // dec ecx
-        a.JccRel32(0x85, "spin");             // jne spin
-        a.JmpRel32("go_sleep");
-
-        a.Label("spin_saved");
-        a.Emit(0xF0, 0x49, 0xFF, 0x40, 0x20); // lock inc qword ptr [r8 + 0x20] (SpinSaves++)
-        a.JmpRel32("done");
-
-        // Original sleep sequence: lock xadd [rsi+38h], -1; cmp eax, 1; jne done; WaitForSingleObject([rsi+40h], -1)
-        a.Label("go_sleep");
-        a.Emit(0xB8, 0xFF, 0xFF, 0xFF, 0xFF); // mov eax, -1
-        a.Emit(0xF0, 0x0F, 0xC1, 0x46, 0x38); // lock xadd [rsi + 0x38], eax
-        a.Emit(0x83, 0xF8, 0x01);             // cmp eax, 1
-        a.JccRel32(0x85, "done");             // jne done
-        a.Emit(0xF0, 0x49, 0xFF, 0x40, 0x28); // lock inc qword ptr [r8 + 0x28] (KernelSleeps++)
-        a.Emit(0x48, 0x8B, 0x4E, 0x40);       // mov rcx, [rsi + 0x40] (wakeEvent)
-        a.Emit(0xBA, 0xFF, 0xFF, 0xFF, 0xFF); // mov edx, -1 (INFINITE)
-        a.Emit(0x49, 0x8B, 0x40, 0x18);       // mov rax, [r8 + 0x18] (WaitForSingleIat)
-        a.Emit(0xFF, 0x10);                   // call qword ptr [rax]   <- worker threads park HERE; return address is inside this stub
-
-        a.Label("done");
-        a.JmpAbs(backAddr);                   // back to the original code, never touches cfg after the wait
-
-        return a.FinalizeBytes();
-    }
+    /// <summary>The stubs' stash slot for a buffer (must match commit.s / cbreuse.s).</summary>
+    public static int StashSlot(ulong buffer) => (int)(unchecked((buffer >> 4) * 0x9E3779B97F4A7C15UL) >> 52);
 
     /// <summary>
     /// 1C. Replaces the CALL target of "call Sleep0" at 0x00617F8 inside the WaitAllWorkersIdle loop.
     /// Tells spinning workers to go to sleep right now (so the idle barrier is released in ~1us instead of up to 200us),
     /// then tail-jumps to the original Sleep(0) wrapper. The return address (0x00617FD) is untouched.
     /// </summary>
-    public static byte[] BuildBarrierSleepStub(ulong spinCfgAddr, ulong sleepZeroFn)
+    public static byte[] BuildBarrierSleepStub(ulong spinCfgAddr, ulong sleepZeroFn, ulong waitConfig)
     {
         var a = new Asm64();
         a.MovImm64(0, spinCfgAddr);
-        a.Emit(0xC7, 0x40, 0x30, 0x01, 0x00, 0x00, 0x00); // mov dword ptr [rax + 0x30], 1  (ForceExitSpin = 1)
+        // The caller immediately rescans all workers. One bounded pause on the
+        // first poll after a wake lets a spinning worker observe ForceExitSpin.
+        // Further polls retain the original Sleep(0), even under contention.
+        a.Emit(0x8B, 0x50, 0x30); // mov edx,[rax+30h] (previous flag)
+        a.Emit(0xC7, 0x40, 0x30, 0x01, 0x00, 0x00, 0x00);
+        a.Emit(0x85, 0xD2);
+        a.JccRel32(0x85, "yield");
+        a.MovImm64(1, waitConfig);
+        a.Emit(0x83, 0x39, 0x01);
+        a.JccRel32(0x85, "yield");
+        a.Emit(0xFF, 0x41, 0x04); // diagnostic only, one main-thread writer
+        for(int i=0; i<8; ++i) a.Emit(0xF3, 0x90);
+        a.Emit(0x31, 0xC0, 0xC3); // return to original rescan
+        a.Label("yield");
         a.Emit(0xFF, 0x40, 0x34);                         // inc dword ptr [rax + 0x34]    (BarrierCalls++)
         a.MovImm64(0, sleepZeroFn);
         a.Emit(0xFF, 0xE0);                               // jmp rax
@@ -282,6 +257,7 @@ internal static class StubBuilders
         // If Dirty != 0, invoke C# rebuild callback (we already hold g_NotifierLock!)
         a.Emit(0x41, 0x83, 0x7C, 0x24, 0x04, 0x00); // cmp dword ptr [r12 + 0x04], 0
         a.JccRel32(0x84, "walk_compact");
+        a.Emit(0x49, 0xFF, 0x44, 0x24, 0x40); // inc qword ptr [r12 + 0x40] (RebuildCount, under the game lock)
         a.Emit(0x49, 0x8B, 0x44, 0x24, 0x10); // mov rax, [r12 + 0x10] (RebuildCallbackPtr)
         a.Emit(0xFF, 0xD0);                   // call rax
 
