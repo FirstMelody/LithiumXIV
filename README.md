@@ -42,6 +42,7 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 | 命令 | 用途 |
 | --- | --- |
+| `/fopt help` | 查看命令列表 |
 | `/fopt compat` | 查看各模块的兼容性、安装结果和跳过原因 |
 | `/fopt status` / `/fopt probe` | 显示模块状态或把人群与渲染计数写入日志 |
 | `/fopt bench <2..30 或 stop>` | 测量指定秒数或停止 |

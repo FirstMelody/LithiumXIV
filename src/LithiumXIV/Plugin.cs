@@ -14,7 +14,17 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
     private const string Version = "v2.6.0";
-    private const string CommandUsage = "/fopt [status | compat | ways on/off | cas on/off | drain on/off | bench <2..30|stop> | wait on/off | all on/off | lod on/off | cull on/off | gather on/legacy/off | single on/off | copy on/off/local/bind/stats | pose on/off | workers <1..16|on|off> | chain <on|dual|off> | spin <微秒|iter N|on|off> | cb <on|off|stats|clear> | notifier <on|paired|legacy|off|scan> | font <on|tail|off|clear>]";
+    private const string CommandUsage = """
+        /fopt 查看状态，/fopt compat 查看兼容性
+        /fopt all on/off 开关优化，/fopt bench <2..30|stop> 测量帧时间
+        以下命令均以 /fopt 开头
+        状态　status | probe | help
+        线程　workers <1..16|on|off> | chain on/dual/off | spin <微秒|iter 次数|on|off>
+        开关　wait、cas、drain、single、ways、lod、cull、pose 后接 on/off
+        姿势　copy on/off/local/bind/stats
+        渲染　cb on/off/stats/clear | gather on/legacy/off
+        资源　notifier on/paired/legacy/off/scan | font on/tail/off/clear
+        """;
 
     private NotifierFilter? notifierFilter;
     private int notifierHead, notifierLock;
@@ -108,7 +118,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         this.commandRegistered = this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = $"FFXIV 引擎主线程优化 {Version}。{CommandUsage}",
+            HelpMessage = "查看状态，输入 /fopt help 查看命令。",
         });
         if (!this.commandRegistered)
         {
@@ -561,7 +571,14 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private void HandleCommand(string args)
     {
         if (this.disposed) return;
-        if (args.Trim().Equals("compat", StringComparison.OrdinalIgnoreCase))
+        var parts = args.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string sub = parts.Length == 0 ? "status" : parts[0].ToLowerInvariant();
+        if (sub == "help")
+        {
+            this.chatGui.Print(CommandUsage);
+            return;
+        }
+        if (sub == "compat")
         {
             this.chatGui.Print(CompatibilityReport());
             return;
@@ -572,14 +589,12 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             return;
         }
 
-        var parts = args.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0 || parts[0].Equals("status", StringComparison.OrdinalIgnoreCase))
+        if (sub == "status")
         {
             this.PrintStatus();
             return;
         }
 
-        string sub = parts[0].ToLowerInvariant();
         string val = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
 
         // No counter resets or mixed settings during a reported window.
@@ -750,7 +765,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 break;
 
             default:
-                this.chatGui.Print(CommandUsage);
+                this.chatGui.Print("未知命令，输入 /fopt help 查看命令。");
                 break;
         }
     }
