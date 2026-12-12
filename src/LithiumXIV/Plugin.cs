@@ -13,7 +13,7 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.6.0";
+    private const string Version = "v2.6.1";
     private const string CommandUsage = """
         /fopt 查看状态，/fopt compat 查看兼容性
         /fopt all on/off 开关优化，/fopt bench <2..30|stop> 测量帧时间

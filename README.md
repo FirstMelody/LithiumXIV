@@ -2,7 +2,7 @@
 
 # LithiumXIV
 
-LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服与国际服客户端及 Dalamud API 15。2.6.0 开发版整合了 [PR #1](https://github.com/FirstMelody/LithiumXIV/pull/1) 的国际服匹配与跨版本兼容性检查。
+LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服与国际服客户端及 Dalamud API 15。2.6.x 开发版整合了 [PR #1](https://github.com/FirstMelody/LithiumXIV/pull/1) 的国际服匹配与跨版本兼容性检查。
 
 ## 客户端兼容性
 
@@ -26,8 +26,9 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 3. 输入 `/xlplugins`，在可用插件中搜索 **LithiumXIV** 并安装。进游戏后用 `/fopt status` 核对各模块。
 
-## 2.6.0 开发版
+## 2.6.x 开发版
 
+- 2.6.1 修复 2.6.0 在真实客户端上所有模块都显示 `SKIP image/header mismatch` 的问题。映像被重定位时（ASLR 下总是如此），系统加载器会把内存中 PE 头的 ImageBase 改成实际加载地址。现在核对内存映像头时，这 8 个字节按实际加载地址比较，其余字节仍须与文件完全一致。
 - **每次加载都应用 `/fopt all on`**，只启用通过客户端校验且硬件支持的模块。开关只影响本次加载。可用 `/fopt all off` 暂停，重新加载会恢复全开。
 - 默认启用工作线程唤醒限流、单路接力和短自旋。初始上限为 6 个活跃工作线程，校准成功时最多自旋 25 微秒。双路接力可选。多个线程同时尝试唤醒同一目标时，只有成功的一方增加计数。
 - 默认启用绘制缓冲复用、单任务唤醒、渲染资源链表紧凑遍历和字体查找优化。骨骼同步快路径需要 AVX。各项功能以 `/fopt status` 为准。
@@ -97,8 +98,8 @@ dotnet run --project .\tests\NotifierTest -c Release
 推送 `main` 或提交 Pull Request 后，[GitHub Actions](https://github.com/FirstMelody/LithiumXIV/actions/workflows/build-release.yml) 会构建、测试并保存 ZIP。发布时，把版本标签推送到与 `main` 一致的提交。
 
 ```powershell
-git tag v2.6.0
-git push origin v2.6.0
+git tag v2.6.1
+git push origin v2.6.1
 ```
 
 Workflow 从标签生成插件版本，测试通过后上传 GitHub 预发布版。ZIP 的 SHA-256 校验通过后，Workflow 更新 `main` 上的第三方插件索引。

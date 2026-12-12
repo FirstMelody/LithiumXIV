@@ -125,16 +125,26 @@ internal sealed class Compatibility
         return false;
     }
 
-    internal static Compatibility Inspect(string path, bool avx, int? mappedSize = null, Match? live = null)
+    internal static Compatibility Inspect(string path, bool avx, int? mappedSize = null, Match? live = null, ulong? loadedBase = null)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length is < 512 or > MaxFileSize) return Disabled("invalid file size");
         var file = GC.AllocateUninitializedArray<byte>((int)stream.Length);
         stream.ReadExactly(file);
-        return Inspect(file,avx,mappedSize,live);
+        return Inspect(file,avx,mappedSize,live,loadedBase);
     }
 
-    internal static Compatibility Inspect(byte[] file, bool avx, int? mappedSize = null, Match? live = null)
+    // The loader stores the actual load address in the mapped OptionalHeader.ImageBase
+    // whenever the image is relocated (always, under ASLR). Every other header byte must match.
+    private static bool LiveHeaders(byte[] file, PEHeaders headers, Match live, ulong? loadedBase)
+    {
+        var expected = file.AsSpan(0,headers.PEHeader!.SizeOfHeaders).ToArray();
+        if (loadedBase is ulong actual)
+            BinaryPrimitives.WriteUInt64LittleEndian(expected.AsSpan(headers.PEHeaderStartOffset+24,8),actual);
+        return live(0,expected);
+    }
+
+    internal static Compatibility Inspect(byte[] file, bool avx, int? mappedSize = null, Match? live = null, ulong? loadedBase = null)
     {
         if (file.Length is < 512 or > MaxFileSize) return Disabled("invalid file size");
         using var input = new MemoryStream(file, writable:false);
@@ -146,7 +156,7 @@ internal sealed class Compatibility
             pe.SizeOfHeaders < 64 || pe.SizeOfHeaders > Math.Min(65536,file.Length) ||
             headers.PEHeaderStartOffset + headers.CoffHeader.SizeOfOptionalHeader + 40L*headers.SectionHeaders.Length > pe.SizeOfHeaders ||
             (mappedSize.HasValue && mappedSize.Value != pe.SizeOfImage) ||
-            (live != null && !live(0,file.AsSpan(0,pe.SizeOfHeaders))))
+            (live != null && !LiveHeaders(file,headers,live,loadedBase)))
             return Disabled("image/header mismatch");
 
         var sections = headers.SectionHeaders;

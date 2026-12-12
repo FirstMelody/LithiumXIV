@@ -31,7 +31,7 @@ public sealed unsafe partial class Plugin
     {
         try
         {
-            compat = Compatibility.Inspect(path,Avx.IsSupported,imageSize,MatchesImage);
+            compat = Compatibility.Inspect(path,Avx.IsSupported,imageSize,MatchesImage,(ulong)gameBase);
         }
         catch (Exception e)
         {

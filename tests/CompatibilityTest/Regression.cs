@@ -63,10 +63,18 @@ internal static class Regression
             var s = pe.SectionHeaders.Single(s=>rva>=s.VirtualAddress && rva<s.VirtualAddress+s.VirtualSize);
             return rva-s.VirtualAddress+s.PointerToRawData;
         }
-        bool Live(int rva, ReadOnlySpan<byte> expected) =>
-            file.AsSpan(Offset(rva),expected.Length).SequenceEqual(expected);
-        Compatibility Plan(int conflict = -1) => Compatibility.Inspect(file,true,pe.PEHeader!.SizeOfImage,
-            (rva,bytes) => conflict != rva && Live(rva,bytes));
+        // Mirror the loader: a relocated image carries its actual base in the mapped ImageBase field.
+        // The file array stays the live image, so the mutation tests below still reach it.
+        const ulong LoadedBase = 0x7FF79B170000;
+        bool Live(int rva, ReadOnlySpan<byte> expected)
+        {
+            var actual = file.AsSpan(Offset(rva),expected.Length).ToArray();
+            int field = pe.PEHeaderStartOffset+24;
+            if (rva == 0 && field+8 <= actual.Length) BinaryPrimitives.WriteUInt64LittleEndian(actual.AsSpan(field),LoadedBase);
+            return actual.AsSpan().SequenceEqual(expected);
+        }
+        Compatibility Plan(int conflict = -1, ulong loadedBase = LoadedBase) => Compatibility.Inspect(file,true,pe.PEHeader!.SizeOfImage,
+            (rva,bytes) => conflict != rva && Live(rva,bytes),loadedBase);
         var baseline = Plan();
         Check("reviewed client",Compatibility.Modules.Length==13 && Compatibility.Modules.All(baseline.Allowed));
         // Mirror the installer's offsets independently of the CN reference ranges.
@@ -88,6 +96,8 @@ internal static class Regression
         foreach (var (name,address,width) in writes)
             Check("site "+name,baseline.Authorize(name,address,file.AsSpan(Offset(address),width),Live));
         Check("header conflict",!Plan(0).Any);
+        Check("loaded ImageBase must match the actual base",!Plan(loadedBase:LoadedBase+0x10000).Any);
+        Check("unrelocated header without a base is rejected",!Compatibility.Inspect(file,true,pe.PEHeader!.SizeOfImage,Live).Any);
         Check("size mismatch",!Compatibility.Inspect(file,true,1).Any);
         Check("exception directory conflict",!Plan(pe.PEHeader!.ExceptionTableDirectory.RelativeVirtualAddress).Any);
         var noAvx = Compatibility.Inspect(file,false);
