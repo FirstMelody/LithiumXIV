@@ -1,30 +1,30 @@
 [
-    {
-        "Author":  "FirstMelody",
-        "Name":  "LithiumXIV",
-        "InternalName":  "LithiumXIV",
-        "RepoUrl":  "https://github.com/FirstMelody/LithiumXIV",
-        "IconUrl":  "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
-        "AssemblyVersion":  "2.4.1.0",
-        "Description":  "FFXIV 国服 2026.11.25.0000.0000 客户端的主线程优化测试版。包含线程池唤醒限流与短自旋、渲染资源链表紧凑遍历、字体哈希查找快路径。加载时校验客户端映像和原始指令。\n使用 /fopt status 查看模块状态，使用 /fopt all off 暂停优化。",
-        "Punchline":  "FFXIV 引擎主线程原生优化 (线程池 + 渲染链表 + 字体查找)",
-        "ApplicableVersion":  "2026.11.25.0000.0000",
-        "Tags":  [
-                     "performance",
-                     "fps",
-                     "optimization",
-                     "font"
-                 ],
-        "DalamudApiLevel":  15,
-        "LoadRequiredState":  0,
-        "LoadSync":  false,
-        "CanUnloadAsync":  false,
-        "LoadPriority":  0,
-        "AcceptsFeedback":  false,
-        "DownloadLinkInstall":  "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.4.1/LithiumXIV.zip",
-        "DownloadLinkUpdate":  "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.4.1/LithiumXIV.zip",
-        "IsHide":  false,
-        "IsTestingExclusive":  false,
-        "LastUpdate":  1797008373
-    }
+  {
+    "Author": "FirstMelody",
+    "Name": "LithiumXIV",
+    "InternalName": "LithiumXIV",
+    "RepoUrl": "https://github.com/FirstMelody/LithiumXIV",
+    "IconUrl": "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
+    "AssemblyVersion": "2.5.12.0",
+    "Description": "适用于国服 2026.11.25.0000.0000 的性能优化测试版。提供工作线程接力唤醒、短自旋、绘制缓冲复用、渲染资源遍历、骨骼同步和字体查找优化。可选人群姿势降频和渲染命令排序。加载时校验客户端映像和原始指令。\n用 /fopt status 查看状态，/fopt bench 5 记录帧时间，/fopt all off 暂停优化。请勿与使用同一命令的开发版同时加载。",
+    "Punchline": "FF14 国服主线程与渲染优化，内置帧时间测量",
+    "ApplicableVersion": "2026.11.25.0000.0000",
+    "Tags": [
+      "performance",
+      "fps",
+      "optimization",
+      "font"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "AcceptsFeedback": false,
+    "DownloadLinkInstall": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.5.12/LithiumXIV.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.5.12/LithiumXIV.zip",
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "LastUpdate": 1797047822
+  }
 ]
