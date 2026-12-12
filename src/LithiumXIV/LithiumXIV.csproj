@@ -8,7 +8,8 @@
     <Optimize>true</Optimize>
     <Version>2.5.13</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <!-- XIVLauncherCN copies the build it installed from RELEASE into Hooks\dev. -->
+    <!-- Prefer CN when both launchers are installed. An explicit override always wins. -->
+    <DalamudLibPath Condition="'$(DalamudLibPath)' == '' and !Exists('$(APPDATA)\XIVLauncherCN\addon\Hooks\dev\Dalamud.dll')">$(APPDATA)\XIVLauncher\addon\Hooks\dev</DalamudLibPath>
     <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(APPDATA)\XIVLauncherCN\addon\Hooks\dev</DalamudLibPath>
   </PropertyGroup>
 
@@ -38,6 +39,6 @@
   </Target>
 
   <Target Name="VerifyDalamudReference" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(DalamudLibPath)/Dalamud.dll')" Text="Dalamud.dll was not found in '$(DalamudLibPath)'. Start XIVLauncherCN once, or run scripts/fetch-dalamud.ps1 and pass the printed directory as DalamudLibPath." />
+    <Error Condition="!Exists('$(DalamudLibPath)/Dalamud.dll')" Text="Dalamud.dll was not found in '$(DalamudLibPath)'. Start XIVLauncher or XIVLauncherCN once, or run scripts/fetch-dalamud.ps1 and pass the printed directory as DalamudLibPath." />
   </Target>
 </Project>

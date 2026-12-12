@@ -9,6 +9,8 @@ internal static unsafe class Program
     private const ulong Canary = 0x55AA11223344CCDD;
     private static readonly uint[] V1 = [0x1F1740, 0x21DF20, 0x21EDC0, 0x21E690, 0x21A4E0, 0x123456];
     private static readonly uint[] V2 = [0x1F1750, 0x21DFB0, 0x21EE50, 0x21E720, 0x21A5F0, 0x123457];
+    private static readonly NotifierFilter Filter = new(
+        V1[0], V2[0], V1[1], V2[1], V1[2], V2[2], V1[3], V2[3], V1[4], V2[4]);
     private static int checks;
     private static long sink;
 
@@ -104,8 +106,8 @@ internal static unsafe class Program
         fixed (ulong* a = one)
         fixed (ulong* b = two)
         {
-            var x = NotifierFilter.Legacy(Base, p, a + 1, a + stride + 1, cap);
-            var y = NotifierFilter.Paired(Base, p, b + 1, b + stride + 1, cap);
+            var x = Filter.Legacy(Base, p, a + 1, a + stride + 1, cap);
+            var y = Filter.Paired(Base, p, b + 1, b + stride + 1, cap);
             if (x != y || (expected.HasValue && y != expected.Value) ||
                 !one.AsSpan().SequenceEqual(two) || b[0] != Canary || b[stride - 1] != Canary ||
                 b[stride] != Canary || b[2 * stride - 1] != Canary)
@@ -143,8 +145,8 @@ internal static unsafe class Program
                     long start = Stopwatch.GetTimestamp();
                     for (int i = 0; i < repeat; i++)
                     {
-                        var c = paired ? NotifierFilter.Paired(Base, head, first, first + Max, Max)
-                                       : NotifierFilter.Legacy(Base, head, first, first + Max, Max);
+                        var c = paired ? Filter.Paired(Base, head, first, first + Max, Max)
+                                       : Filter.Legacy(Base, head, first, first + Max, Max);
                         sum += c.First + c.Second;
                     }
                     long elapsed = Stopwatch.GetTimestamp() - start;

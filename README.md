@@ -2,7 +2,13 @@
 
 # LithiumXIV
 
-LithiumXIV 是 FF14 国服的 Dalamud 性能优化插件。目前为公开测试版，支持 Windows x64、国服客户端 `2026.11.25.0000.0000` 和 Dalamud API 15。
+LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服与国际服客户端及 Dalamud API 15。已在两个区服的 `2026.11.25.0000.0000` 客户端上验证离线匹配和回归测试。
+
+## 客户端兼容性
+
+加载时按模块搜索代码特征，允许函数、全局变量和导入表随版本移动。插件对指定的相对位移做归一化，再对整个匹配区间计算 SHA-256，检查引用目标、关联地址和运行时原始字节。找不到唯一补丁位置、关联校验失败或已有其他插件修改该区间时，跳过对应模块并记录原因。用 `/fopt status` 查看实际启用项。
+
+清单的 `ApplicableVersion: any` 允许插件在更新后执行检查。指令逻辑、对象布局、调用约定或 Dalamud API 改动仍可能需要重新适配。原生补丁存在客户端崩溃风险。
 
 ## 安装
 
@@ -47,7 +53,15 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 ## 构建与发布
 
-本地构建使用 Windows x64、.NET 10 SDK 和 Dalamud API 15。项目默认引用国服启动器的 `%APPDATA%\XIVLauncherCN\addon\Hooks\dev`，启动器每次更新 Dalamud 都会同步这个目录。其他安装位置可传入 `DalamudLibPath`。
+本地构建使用 Windows x64、.NET 10 SDK 和 Dalamud API 15。项目优先使用国服启动器的 `%APPDATA%\XIVLauncherCN\addon\Hooks\dev`，找不到时使用国际服的 `%APPDATA%\XIVLauncher\addon\Hooks\dev`。同时安装两服时可显式指定引用路径。国际服开发版的构建和只读检查示例如下。
+
+```powershell
+$game = "C:\Program Files (x86)\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game\ffxiv_dx11.exe"
+dotnet run --project .\tests\PatchTest -c Release -- --resolve-only "$game"
+dotnet build .\src\LithiumXIV -c Release "-p:DalamudLibPath=$env:APPDATA\XIVLauncher\addon\Hooks\dev" -o .\dist\Global
+```
+
+在 Dalamud 开发插件位置添加 `dist\Global\LithiumXIV.dll` 并启用。建议关闭自动重载。`--resolve-only` 只读 PE 文件，输出匹配地址和跳过原因，任一组失败时返回非零退出码。它不检查游戏内的插件冲突或 CPU 能力。
 
 ```powershell
 dotnet run --project .\tests\PatchTest -c Release
@@ -62,6 +76,8 @@ dotnet run --project .\tests\NotifierTest -c Release
 ```
 
 打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。独立测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 PatchTest，可额外验证依赖客户端的路径。未设置时会明确跳过这些测试。
+
+签名维护使用 `scripts/generate-signatures.py`，依赖 Python、`iced-x86` 和 `pefile`。运行 `python scripts/generate-signatures.py <国服参考客户端路径>` 可从指定 SHA-256 的 2.5.13 参考映像重建 `ClientPatterns.cs`。普通构建和运行无需 Python 或国服客户端。更新参考映像前请复核相关指令、位移、结构偏移、跳回位置和栈展开信息，再更新生成器并运行两服回归测试。
 
 汇编源码和生成器在 `stubsrc/`。修改后请在该目录使用 Python 3 和面向 Windows x64 的 GNU binutils 运行 `python gen.py`，提交同步生成的 `src/LithiumXIV/GeneratedStubs.cs`。
 

@@ -1,3 +1,5 @@
+using System.Reflection.PortableExecutable;
+using P = LithiumXIV.ClientPatterns;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -15,116 +17,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private const string Version = "v2.5.13";
     private const string CommandUsage = "/fopt [status | ways on/off | cas on/off | drain on/off | bench <2..30|stop> | wait on/off | all on/off | lod on/off | cull on/off | gather on/legacy/off | single on/off | copy on/off/local/bind/stats | pose on/off | workers <1..16|on|off> | chain <on|dual|off> | spin <微秒|iter N|on|off> | cb <on|off|stats|clear> | notifier <on|paired|legacy|off|scan> | font <on|tail|off|clear>]";
 
-    // Verified RVAs for FFXIV CN 2026.11.25.0000.0000 (guarded by exact byte signatures)
-    private const int SupportedImageSize = 0x03812000;
-    private const uint SupportedPeTimestamp = 0x6B05C74F;
-    private const uint RvaWakeWorkers      = 0x00610B0; // function entry, first instruction = 5 bytes
-    private const uint RvaSetEventIat      = 0x210A678;
-    private const uint RvaWorkerSleep      = 0x0060230; // 30B sleep sequence, first instruction = 5 bytes
-    private const uint RvaWorkerSleepEnd   = 0x006024E;
-    private const uint RvaBarrierCall      = 0x00617F8; // "call Sleep0" inside WaitAllWorkersIdle (0x617B4..0x617FF)
-    private const uint RvaSleepZeroFn      = 0x001FE2A0;
-    private const uint RvaQueueTail        = 0x28F89B8;
-    private const uint RvaQueueHead        = 0x28F89BC;
-    private const uint RvaWaitForSingleIat = 0x210A688;
-
-    private const uint RvaNotifierHead     = 0x29009A8;
-    private const uint RvaNotifierLock     = 0x29009C0;
-    private const uint RvaNotifierInsertExit = 0x0216680;
-    private const uint RvaNotifierRemoveExit = 0x02166F2;
-    private const uint RvaLeaveCriticalSectionIat = 0x210A668;
-    private const uint RvaNotifierLoop1    = 0x0226E88; // 30B
-    private const uint RvaNotifierLoop1End = 0x0226EA6;
-    private const uint RvaNotifierLoop2    = 0x02272A2; // 32B
-    private const uint RvaNotifierLoop2End = 0x02272C2;
-
-    private const uint RvaCbAcquire        = 0x021DA50; // per-draw staging buffer (free + alloc under the allocator lock)
-    private const uint RvaCbReuseSite      = 0x021DAAA; // mov rdx,[rbx+88h] (7 bytes)
-    private const uint RvaCbEpilog         = 0x021DAF2;
-    private const uint RvaCbCont           = 0x021DAB1;
-    private const uint RvaAllocHolder      = 0x28FE958;
-    private const uint RvaSmallAllocVtable = 0x2153BB8;
-    private const uint RvaAllocWrapperVtable = 0x2153C58; // forwards to the small-block allocator at +0x90
-    private const uint AllocWrapperInner = 0x90;
-    private const uint RvaCbCommit         = 0x0232080; // batch commit: UpdateSubresource, then free the staging block
-    private const uint RvaCbCommitSite     = 0x02320F0; // mov rdx,[rbx+88h] (7 bytes)
-    private const uint RvaCbCommitBack     = 0x02320F7;
-    private const uint RvaCbCommitFree     = 0x02320FC;
-    private const uint RvaCbCommitSkip     = 0x0232130;
-
-    private const uint RvaFontMapFind      = 0x06E8A60; // function entry, first instruction = 5 bytes (all 4 callers / 8 call sites)
-    private const uint RvaFontBucketLookup = 0x06E8AC3;
-
-    // Exact byte guards (whole replaced regions where possible)
-    private static readonly byte[] SigWakeWorkers =
-    {
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x33, 0xDB, 0x48, 0x8B, 0xF9, 0x39,
-        0x59, 0x10, 0x76, 0x47, 0x0F, 0x1F, 0x40, 0x00, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
-    };
-    private static readonly byte[] SigWorkerSleep =
-    {
-        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0x0F, 0xC1, 0x46, 0x38, 0x83, 0xF8, 0x01, 0x75, 0x11,
-        0x48, 0x8B, 0x4E, 0x40, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x15, 0x3A, 0xA4, 0x0A, 0x02,
-    };
-    private static readonly byte[] SigBarrierCall = // at 0x617F4: test al,al; je +7; call Sleep0; jmp loop
-        { 0x84, 0xC0, 0x74, 0x07, 0xE8, 0xA3, 0xCA, 0x19, 0x00, 0xEB, 0xC1 };
-    private static readonly byte[] SigNotifierInsertExit =
-        { 0x48, 0xFF, 0x25, 0xE1, 0x3F, 0xEF, 0x01 };
-    private static readonly byte[] SigNotifierRemoveExit =
-        { 0x48, 0x8D, 0x0D, 0xC7, 0xA2, 0x6E, 0x02, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0x48, 0xFF, 0x25, 0x63, 0x3F, 0xEF, 0x01 };
-    private static readonly byte[] SigNotifierLoop1 =
-    {
-        0x48, 0x8B, 0x1D, 0x19, 0x9B, 0x6D, 0x02, 0x48, 0x85, 0xDB, 0x74, 0x12, 0x48, 0x8B, 0x03, 0x48,
-        0x8B, 0xCB, 0xFF, 0x50, 0x10, 0x48, 0x8B, 0x5B, 0x10, 0x48, 0x85, 0xDB, 0x75, 0xEE,
-    };
-    private static readonly byte[] SigNotifierLoop2 =
-    {
-        0x48, 0x8B, 0x1D, 0xFF, 0x96, 0x6D, 0x02, 0x48, 0x85, 0xDB, 0x74, 0x14, 0x66, 0x90, 0x48, 0x8B,
-        0x03, 0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x08, 0x48, 0x8B, 0x5B, 0x10, 0x48, 0x85, 0xDB, 0x75, 0xEE,
-    };
-    private static readonly byte[] SigFontMapFind =
-        { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x41, 0x56, 0x41, 0x57 };
-    private static readonly byte[] SigFontBucketLookup =
-    {
-        0x48, 0x8B, 0x4D, 0x18, 0x48, 0x8B, 0xD3, 0x48, 0x23, 0x55, 0x30, 0x48, 0x03, 0xD2, 0x48, 0x8B,
-        0x44, 0xD1, 0x08, 0x49, 0x3B, 0xC7, 0x74, 0x3C, 0x48, 0x8B, 0x14, 0xD1, 0x41, 0x8B, 0x08, 0x3B,
-        0x48, 0x10, 0x74, 0x0E, 0x48, 0x3B, 0xC2, 0x74, 0x28, 0x48, 0x8B, 0x40, 0x08, 0x3B, 0x48, 0x10,
-        0x75, 0xF2,
-    };
-
-    private static readonly byte[] SigCbAcquire =
-    {
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x8B, 0x49, 0x38,
-        0x41, 0x8B, 0xF8, 0x45, 0x85, 0xC0, 0x75, 0x04, 0x8B, 0xF9, 0x2B, 0xFA, 0x8D, 0x04, 0x3A, 0x3B,
-        0xC8, 0x0F, 0x82, 0x86, 0x00, 0x00, 0x00, 0x8B, 0x4B, 0x3C, 0xF6, 0xC1, 0x03, 0x74, 0x06, 0x41,
-        0xF6, 0xC1, 0x01, 0x75, 0x78, 0x8B, 0x05, 0x29, 0x2F, 0x6E, 0x02, 0x48, 0x83, 0x7C, 0xC3, 0x40,
-        0x00, 0x74, 0x6A, 0xF6, 0xC1, 0x11, 0x74, 0x12, 0x48, 0x8B, 0x83, 0x90, 0x00, 0x00, 0x00, 0x48,
-        0x8B, 0x5C, 0x24, 0x30, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3, 0x48, 0x8B, 0x93, 0x88, 0x00, 0x00,
-        0x00, 0x48, 0x85, 0xD2, 0x74, 0x1C, 0x48, 0x8B, 0x05, 0x9B, 0x0E, 0x6E, 0x02, 0x48, 0x8B, 0x48,
-        0x10, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x20, 0x48, 0xC7, 0x83, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x48, 0x8B, 0x05, 0x7F, 0x0E, 0x6E, 0x02, 0x41, 0xB8, 0x10, 0x00, 0x00, 0x00, 0x8B,
-        0xD7, 0x48, 0x8B, 0x48, 0x10, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x10, 0x48, 0x89, 0x83, 0x88, 0x00,
-        0x00, 0x00, 0x48, 0x8B, 0x5C, 0x24, 0x30, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3, 0x48, 0x8B, 0x5C,
-        0x24, 0x30, 0x33, 0xC0, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3,
-    };
-
-    private static readonly byte[] SigCbCommit =
-    {
-        0x45, 0x85, 0xC0, 0x0F, 0x84, 0xCF, 0x00, 0x00, 0x00, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x41, 0x56,
-        0x48, 0x83, 0xEC, 0x40, 0x4C, 0x8B, 0xB1, 0xB8, 0x17, 0x00, 0x00, 0x48, 0x8B, 0xFA, 0x48, 0x89,
-        0x5C, 0x24, 0x50, 0x48, 0x89, 0x6C, 0x24, 0x58, 0x33, 0xED, 0x48, 0x89, 0x74, 0x24, 0x60, 0x41,
-        0x8B, 0xF0, 0x48, 0x8B, 0x1F, 0x48, 0x85, 0xDB, 0x74, 0x5C, 0x48, 0x8B, 0x8B, 0x88, 0x00, 0x00,
-        0x00, 0x48, 0x85, 0xC9, 0x74, 0x6A, 0x8B, 0x15, 0xE4, 0xE8, 0x6C, 0x02, 0x45, 0x33, 0xC9, 0x49,
-        0x8B, 0x06, 0x45, 0x33, 0xC0, 0x89, 0x6C, 0x24, 0x30, 0x89, 0x6C, 0x24, 0x28, 0x48, 0x8B, 0x54,
-        0xD3, 0x40, 0x48, 0x89, 0x4C, 0x24, 0x20, 0x49, 0x8B, 0xCE, 0xFF, 0x90, 0x80, 0x01, 0x00, 0x00,
-        0x48, 0x8B, 0x93, 0x88, 0x00, 0x00, 0x00, 0x48, 0x85, 0xD2, 0x74, 0x34, 0x48, 0x8B, 0x05, 0x55,
-        0xC8, 0x6C, 0x02, 0x48, 0x8B, 0x48, 0x10, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x20, 0x48, 0x89, 0xAB,
-        0x88, 0x00, 0x00, 0x00, 0xEB, 0x1A, 0x48, 0x8B, 0x4F, 0x08, 0x48, 0x85, 0xC9, 0x74, 0x11, 0x48,
-        0x39, 0xA9, 0xA0, 0x00, 0x00, 0x00, 0x74, 0x08, 0x49, 0x8B, 0xD6, 0xE8, 0x90, 0x5E, 0xFE, 0xFF,
-        0x48, 0x83, 0xC7, 0x18, 0x48, 0x83, 0xEE, 0x01, 0x0F, 0x85, 0x74, 0xFF, 0xFF, 0xFF, 0x48, 0x8B,
-        0x74, 0x24, 0x60, 0x48, 0x8B, 0x6C, 0x24, 0x58, 0x48, 0x8B, 0x5C, 0x24, 0x50, 0x48, 0x8B, 0x7C,
-        0x24, 0x68, 0x48, 0x83, 0xC4, 0x40, 0x41, 0x5E, 0xC3,
-    };
+    private readonly ClientResolver layout = null!;
+    private NotifierFilter? notifierFilter;
+    private int notifierHead, notifierLock;
 
     private const int MaxCompactNodes = 65536;
     private const int DefaultSpinMicros = 25;
@@ -223,12 +118,29 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             return;
         }
 
-        int peOffset = *(int*)(this.gameBase + 0x3C);
-        if (this.imageSize != SupportedImageSize || peOffset < 0x40 || peOffset > 0x1000 - 12 ||
-            *(uint*)(this.gameBase + peOffset) != 0x00004550 ||
-            *(uint*)(this.gameBase + peOffset + 8) != SupportedPeTimestamp)
+        try
         {
-            this.log.Warning("[LithiumXIV] Unsupported FFXIV client image; all patches skipped.");
+            using var file = File.OpenRead(mainModule!.FileName);
+            using var pe = new PEReader(file);
+            var header = pe.PEHeaders;
+            int peOffset = *(int*)(gameBase + 0x3C);
+            if (peOffset < 0x40 || peOffset > 0x1000 - 12 || *(uint*)(gameBase + peOffset) != 0x4550 ||
+                header.PEHeader?.SizeOfImage != imageSize || *(int*)(gameBase + peOffset + 8) != header.CoffHeader.TimeDateStamp)
+                throw new BadImageFormatException("On-disk and loaded image headers disagree");
+
+            long start = Stopwatch.GetTimestamp();
+            layout = new ClientResolver(pe, reason => log.Warning($"[LithiumXIV] {reason}"),
+                (rva, bytes) => NativeMem.VerifyBytes(gameBase + rva, bytes));
+            log.Information($"[LithiumXIV] PE {header.CoffHeader.TimeDateStamp:X8}, size=0x{imageSize:X}, matched in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
+            if (!layout.Any)
+            {
+                log.Warning("[LithiumXIV] No compatible patches found.");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "[LithiumXIV] Client validation failed. No patches installed.");
             return;
         }
 
@@ -339,54 +251,59 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         {
             if (!this.AllocStubPage()) return;
 
-            this.InstallWakeWorkersHook();
-            this.InstallBarrierHook();
-            if (this.wakeHookActive && this.barrierHookActive)
-                this.InstallWorkerSpinHook();
-            if (this.wakeHookActive && !this.spinHookActive)
-                this.wakeCfg->ChainEnabled = 0; // relays run in the spin stub
-            this.InstallNotifierCompactHooks();
-            this.InstallFontMapHook();
-            this.InstallCbReuseHook();
+            if (layout.Workers is { } workers)
+            {
+                InstallWakeWorkersHook(workers);
+                InstallBarrierHook(workers);
+                if (wakeHookActive && barrierHookActive) InstallWorkerSpinHook(workers);
+                if (wakeHookActive && !spinHookActive) wakeCfg->ChainEnabled = 0;
+            }
+            if (layout.Notifier is { } notifier) InstallNotifierCompactHooks(notifier);
+            if (layout.Font is { } font) InstallFontMapHook(font);
+            if (layout.Buffers is { } buffers) InstallCbReuseHook(buffers);
 
             var extra = new List<(string name,nint site,nint stub,byte[] expected)>();
-            void Prepare(string name, int start, int length, string hash, int offset, byte[] code)
+            void Prepare(Pattern pattern, Block block, int offset, byte[] code)
             {
-                var body = new ReadOnlySpan<byte>((void*)(this.gameBase + start), length);
-                if (!System.Security.Cryptography.SHA256.HashData(body).AsSpan().SequenceEqual(Convert.FromHexString(hash)))
+                string name = pattern.Name;
+                if (!NativeMem.VerifyBytes(gameBase + block.Rva, block.Bytes))
                 {
-                    this.log.Warning($"[LithiumXIV] {name} signature mismatch, skipped.");
+                    log.Warning($"[LithiumXIV] {name} changed during installation, skipped.");
                     return;
                 }
-                nint site = this.gameBase + start + offset;
+                nint site = gameBase + block.Rva + offset;
                 nint stub = this.PlaceCode(code);
                 // The pose frame saves XMM6 only after the entry check. Use the matching parent
                 // unwind ranges on each side of that instruction.
                 int split = name == "Pose" ? GeneratedStubs.Pose_Split : code.Length;
                 var reason = this.unwind!.Add(stub, split, NoUnwind, name is "Finish" or "LocalCopy" or "BindCopy" ? 0 : site);
                 if (reason == null && split < code.Length)
-                    reason = this.unwind.Add(stub + split, code.Length - split, NoUnwind, this.gameBase + 0x1EFCEE0);
+                    reason = this.unwind.Add(stub + split, code.Length - split, NoUnwind, gameBase + block.Rva + 0x30);
                 if (reason != null) { this.log.Warning($"{name} skipped: {reason}"); return; }
-                extra.Add((name,site,stub,body.Slice(offset,5).ToArray()));
+                extra.Add((name,site,stub,block.Bytes[offset..(offset + 5)]));
             }
-            Prepare("Single", 0x618FA, 0xD5, "1feff34611e537f01acfb84eabee34660e9e0ebd4163e9122dec0c48874c9786", 0,
-                StubBuilders.Single((ulong)this.single,(ulong)this.gameBase));
-            if (System.Runtime.Intrinsics.X86.Avx.IsSupported &&
-                NativeMem.VerifyBytes(this.gameBase+0x28E3300, Convert.FromHexString("0000003F0000003F0000003F0000003F")))
-                Prepare("Pose", 0x1EFCEB0, 0x1B6, "cf7d63c5a6d3bd7efe1dfcb36f4cbed91002b070a0d02568f2a9f1dcb077d76e", 0x20,
-                    StubBuilders.Pose((ulong)this.pose,(ulong)this.gameBase));
-            crowd=(byte*)NativeMem.VirtualAlloc(0,ArenaBytes,NativeMem.MEM_COMMIT|NativeMem.MEM_RESERVE,NativeMem.PAGE_READWRITE);
-            if(crowd!=null){
-                if (System.Runtime.Intrinsics.X86.Avx.IsSupported)
+            ulong Address(Block block) => (ulong)(gameBase + block.Rva);
+            bool avx = System.Runtime.Intrinsics.X86.Avx.IsSupported;
+            if (layout.Single is { } job)
+                Prepare(P.Single, job[P.Single], 0, StubBuilders.Single((ulong)single, Address(job[P.Single])));
+            if (avx && layout.Pose is { } bones)
+                Prepare(P.Pose, bones[P.Pose], 0x20, StubBuilders.Pose((ulong)pose, Address(bones[P.Pose])));
+
+            crowd = (byte*)NativeMem.VirtualAlloc(0, ArenaBytes, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
+            if (crowd != null)
+            {
+                if (avx && layout.LocalCopy is { } local)
+                    Prepare(P.LocalCopy, local[P.LocalCopy], 0x19, StubBuilders.LocalCopy((ulong)CopyConfig, Address(local[P.LocalCopy])));
+                if (avx && layout.BindCopy is { } bind)
+                    Prepare(P.BindCopy, bind[P.BindCopy], 0x18, StubBuilders.BindCopy((ulong)CopyConfig, Address(bind[P.BindCopy])));
+                if (layout.Animation is { } animation)
                 {
-                    Prepare("LocalCopy",0x1EFCB20,0x5B,"B77CD96E0687C7F37F0A71F44E2A82520313DC98B168B998F36C7E52E9D99D8C",0x19,
-                        StubBuilders.LocalCopy((ulong)CopyConfig,(ulong)gameBase));
-                    Prepare("BindCopy",0x1EFDA60,0x8F,"75E20CAA3FDAAC3BBDBA84C8CF5AC278C9999EA4976D3B912F34281D2D8B7551",0x18,
-                        StubBuilders.BindCopy((ulong)CopyConfig,(ulong)gameBase));
+                    Prepare(P.Finish, animation[P.Finish], 0, StubBuilders.Finish((ulong)crowd, Address(animation[P.Finish])));
+                    Prepare(P.Sample, animation[P.Sample], 0xB1, StubBuilders.Sample((ulong)crowd,
+                        Address(animation[P.Sample]), Address(animation[P.Clock])));
                 }
-                Prepare("Finish",0x258E40,0xBB,"a62276f75813fcada5da93a48198d31e41cdde161dddf9e140597d6682570501",0,StubBuilders.Finish((ulong)crowd,(ulong)gameBase));
-                Prepare("Sample",0x25D520,0x2CD,"1edf39f65cc7330be970304ef1f923d5413f49fd31805367b5bc406c73ddb325",0xB1,StubBuilders.Sample((ulong)crowd,(ulong)gameBase));
-                Prepare("Gather",0x23BBB0,0x21B,"21446728ff4f0f48e09bc0b245048b4f629737c72d7eebefd559bcd19efd8368",0x98,StubBuilders.Gather((ulong)crowd,(ulong)gameBase));
+                if (layout.Gather is { } sort)
+                    Prepare(P.Gather, sort[P.Gather], 0x98, StubBuilders.Gather((ulong)crowd, Address(sort[P.Gather])));
             }
             string? err = this.unwind!.Register();
             if (err == null)
@@ -418,31 +335,33 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         }
     }
 
-    private void InstallWakeWorkersHook()
+    private void InstallWakeWorkersHook(ClientGroup g)
     {
-        nint target = this.gameBase + (nint)RvaWakeWorkers;
-        if (!NativeMem.VerifyBytes(target, SigWakeWorkers))
+        var signature = g[P.Wake].Bytes;
+        nint target = gameBase + g[P.Wake].Rva;
+        if (!NativeMem.VerifyBytes(target, signature))
         {
             this.log.Warning("[LithiumXIV] WakeWorkers sig mismatch; skipped.");
             return;
         }
 
-        nint tramp = this.PlaceCode(NativeMem.BuildTrampolineBytes(target, SigWakeWorkers.AsSpan(0, 5)));
+        nint tramp = this.PlaceCode(NativeMem.BuildTrampolineBytes(target, signature.AsSpan(0, 5)));
 
         this.wakeCfg->Enabled = 1;
         this.wakeCfg->MaxActiveWorkers = 6; // 6 active physical workers paired with spin-wait
-        this.wakeCfg->SetEventIatAddr = (ulong)(this.gameBase + (nint)RvaSetEventIat);
+        this.wakeCfg->SetEventIatAddr = (ulong)(gameBase + g["SetEvent"]);
         this.wakeCfg->OrigTrampoline = (ulong)tramp;
         this.wakeCfg->ChainEnabled = 1;
 
         nint stub = this.PlaceStub("WakeWorkers", StubBuilders.BuildWakeWorkersStub((ulong)this.wakeCfg, (ulong)this.spinCfg, (ulong)dispatch), GeneratedStubs.Wake_Unwind, 0);
-        this.wakeHookActive = this.ApplyJmpPatch("WakeWorkers", target, stub, SigWakeWorkers);
+        this.wakeHookActive = this.ApplyJmpPatch("WakeWorkers", target, stub, signature);
     }
 
-    private void InstallWorkerSpinHook()
+    private void InstallWorkerSpinHook(ClientGroup g)
     {
-        nint target = this.gameBase + (nint)RvaWorkerSleep;
-        if (!NativeMem.VerifyBytes(target, SigWorkerSleep))
+        var signature = g[P.Worker].Bytes;
+        nint target = gameBase + g[P.Worker].Rva;
+        if (!NativeMem.VerifyBytes(target, signature))
         {
             this.log.Warning("[LithiumXIV] WorkerSleep sig mismatch; skipped.");
             return;
@@ -452,52 +371,46 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         this.spinCfg->Enabled = 1;
         this.spinCfg->SpinIterations = 4000; // fallback when the TSC could not be calibrated
         this.spinCfg->SpinTicks = this.tscPerMicro > 0 ? (ulong)(DefaultSpinMicros * this.tscPerMicro) : 0;
-        this.spinCfg->QueueHeadAddr = (ulong)(this.gameBase + (nint)RvaQueueHead);
-        this.spinCfg->QueueTailAddr = (ulong)(this.gameBase + (nint)RvaQueueTail);
-        this.spinCfg->WaitForSingleIat = (ulong)(this.gameBase + (nint)RvaWaitForSingleIat);
+        this.spinCfg->QueueHeadAddr = (ulong)(gameBase + g["QueueHead"]);
+        this.spinCfg->QueueTailAddr = (ulong)(gameBase + g["QueueTail"]);
+        this.spinCfg->WaitForSingleIat = (ulong)(gameBase + g["WaitForSingleObject"]);
 
-        byte[] code = StubBuilders.BuildWorkerSpinStub((ulong)this.spinCfg, (ulong)this.wakeCfg, (ulong)(this.gameBase + (nint)RvaWorkerSleepEnd), (ulong)dispatch);
+        byte[] code = StubBuilders.BuildWorkerSpinStub((ulong)this.spinCfg, (ulong)this.wakeCfg, (ulong)(target + 30), (ulong)dispatch);
         nint stub = this.PlaceCode(code);
         // Spin and sleep run in the worker loop's frame; only the relay section pushes a frame of its own.
         const int split = GeneratedStubs.WorkerSleep_Split;
         this.DescribeStub("WorkerSpin", stub, split, NoUnwind, target);
         this.DescribeStub("WorkerSpinRelay", stub + split, code.Length - split, StubBuilders.ShiftUnwind(GeneratedStubs.WorkerSleep_Unwind, split), target);
-        this.spinHookActive = this.ApplyJmpPatch("WorkerSpin", target, stub, SigWorkerSleep);
+        this.spinHookActive = this.ApplyJmpPatch("WorkerSpin", target, stub, signature);
     }
 
-    private void InstallBarrierHook()
+    private void InstallBarrierHook(ClientGroup g)
     {
         if (!this.wakeHookActive) return;
 
-        nint sigAddr = this.gameBase + (nint)RvaBarrierCall - 4;
-        if (!NativeMem.VerifyBytes(sigAddr, SigBarrierCall) ||
-            !NativeMem.VerifyBytes(this.gameBase + (nint)RvaSleepZeroFn, new byte[]{0x33,0xC9,0x48,0xFF,0x25,0xC7,0xC2,0xF0,0x01}))
-        {
-            this.log.Warning("[LithiumXIV] Idle-barrier call-site sig mismatch; WorkerSpin skipped.");
-            return;
-        }
-
-        nint callSite = this.gameBase + (nint)RvaBarrierCall;
-        nint stub = this.PlaceCode(StubBuilders.BuildBarrierSleepStub((ulong)this.spinCfg, (ulong)(this.gameBase + (nint)RvaSleepZeroFn), (ulong)waitConfig));
+        var barrier = g[P.Barrier];
+        if (!NativeMem.VerifyBytes(gameBase + barrier.Rva, barrier.Bytes)) return;
+        nint callSite = gameBase + barrier.Rva + 0x28;
+        nint stub = this.PlaceCode(StubBuilders.BuildBarrierSleepStub((ulong)this.spinCfg, (ulong)(gameBase + g["SleepZero"]), (ulong)waitConfig));
 
         long rel = (long)stub - ((long)callSite + 5);
         if (rel < int.MinValue || rel > int.MaxValue) return;
         var newRel = BitConverter.GetBytes((int)rel);
-        this.barrierHookActive = this.ApplyPatch("IdleBarrierSleep0", callSite + 1, newRel, SigBarrierCall[5..9]);
+        this.barrierHookActive = this.ApplyPatch("IdleBarrierSleep0", callSite + 1, newRel, barrier.Bytes[0x29..0x2D]);
     }
 
-    private void InstallNotifierCompactHooks()
+    private void InstallNotifierCompactHooks(ClientGroup g)
     {
-        nint loop1 = this.gameBase + (nint)RvaNotifierLoop1;
-        nint loop2 = this.gameBase + (nint)RvaNotifierLoop2;
-        nint insert = this.gameBase + (nint)RvaNotifierInsertExit;
-        nint remove = this.gameBase + (nint)RvaNotifierRemoveExit;
-        if (!NativeMem.VerifyBytes(loop1, SigNotifierLoop1) || !NativeMem.VerifyBytes(loop2, SigNotifierLoop2) ||
-            !NativeMem.VerifyBytes(insert, SigNotifierInsertExit) || !NativeMem.VerifyBytes(remove, SigNotifierRemoveExit))
-        {
-            this.log.Warning("[LithiumXIV] Notifier signatures changed; skipped.");
-            return;
-        }
+        nint loop1 = gameBase + g[P.Loop1].Rva;
+        nint loop2 = gameBase + g[P.Loop2].Rva;
+        nint insert = gameBase + g[P.Insert].Rva + 0x50;
+        nint remove = gameBase + g[P.Remove].Rva + 0x62;
+        notifierHead = g["Head"];
+        notifierLock = g["Lock"];
+        uint noop = (uint)g["Noop"], b1 = (uint)g["Buffer1"], b2 = (uint)g["Buffer2"];
+        uint b3 = (uint)g["Buffer3"], tex = (uint)g["Texture"];
+        notifierFilter = new(noop + 0x10, noop + 0x20, b1, b1 + 0x90, b2, b2 + 0x90,
+            b3, b3 + 0x90, tex, tex + 0x110);
 
         this.activeLoop1Mem = NativeMem.VirtualAlloc(0, (nuint)(MaxCompactNodes * sizeof(nint)), NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
         this.activeLoop2Mem = NativeMem.VirtualAlloc(0, (nuint)(MaxCompactNodes * sizeof(nint)), NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
@@ -508,26 +421,26 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             return;
         }
 
-        nint lockAddr = this.gameBase + (nint)RvaNotifierLock;
-        this.notifierCfg->HeadPtrAddr = (ulong)(this.gameBase + (nint)RvaNotifierHead);
+        nint lockAddr = gameBase + notifierLock;
+        this.notifierCfg->HeadPtrAddr = (ulong)(gameBase + notifierHead);
         this.notifierCfg->RebuildCallbackPtr = (ulong)Marshal.GetFunctionPointerForDelegate(this.rebuildDelegate);
         this.notifierCfg->ActiveLoop1Ptr = (ulong)this.activeLoop1Mem;
         this.notifierCfg->ActiveLoop2Ptr = (ulong)this.activeLoop2Mem;
 
-        nint stub1 = this.PlaceStub("NotifierLoop1", StubBuilders.BuildNotifierCompactStub((ulong)this.notifierCfg, true, (ulong)(this.gameBase + (nint)RvaNotifierLoop1End)), NotifierUnwind, loop1);
-        nint stub2 = this.PlaceStub("NotifierLoop2", StubBuilders.BuildNotifierCompactStub((ulong)this.notifierCfg, false, (ulong)(this.gameBase + (nint)RvaNotifierLoop2End)), NotifierUnwind, loop2);
+        nint stub1 = this.PlaceStub("NotifierLoop1", StubBuilders.BuildNotifierCompactStub((ulong)this.notifierCfg, true, (ulong)(loop1 + 30)), NotifierUnwind, loop1);
+        nint stub2 = this.PlaceStub("NotifierLoop2", StubBuilders.BuildNotifierCompactStub((ulong)this.notifierCfg, false, (ulong)(loop2 + 32)), NotifierUnwind, loop2);
         // The insert exit replaces a tail jump (frame already popped): a leaf, which needs no entry.
-        nint insertStub = this.PlaceCode(StubBuilders.BuildNotifierInsertExitStub((ulong)this.notifierCfg, (ulong)(this.gameBase + (nint)RvaLeaveCriticalSectionIat)));
+        nint insertStub = this.PlaceCode(StubBuilders.BuildNotifierInsertExitStub((ulong)this.notifierCfg, (ulong)(gameBase + g["LeaveCriticalSection"])));
         nint removeStub = this.PlaceStub("NotifierRemoveExit", StubBuilders.BuildNotifierRemoveExitStub((ulong)this.notifierCfg, (ulong)lockAddr, (ulong)(remove + 7)), NoUnwind, remove);
 
         NativeMem.EnterCriticalSection(lockAddr);
         try
         {
             int mark = this.patches.Count;
-            if (!this.ApplyJmpPatch("NotifierInsertExit", insert, insertStub, SigNotifierInsertExit) ||
-                !this.ApplyJmpPatch("NotifierRemoveExit", remove, removeStub, SigNotifierRemoveExit) ||
-                !this.ApplyJmpPatch("NotifierLoop1", loop1, stub1, SigNotifierLoop1) ||
-                !this.ApplyJmpPatch("NotifierLoop2", loop2, stub2, SigNotifierLoop2))
+            if (!this.ApplyJmpPatch("NotifierInsertExit", insert, insertStub, g[P.Insert].Bytes[0x50..]) ||
+                !this.ApplyJmpPatch("NotifierRemoveExit", remove, removeStub, g[P.Remove].Bytes[0x62..]) ||
+                !this.ApplyJmpPatch("NotifierLoop1", loop1, stub1, g[P.Loop1].Bytes) ||
+                !this.ApplyJmpPatch("NotifierLoop2", loop2, stub2, g[P.Loop2].Bytes))
             {
                 this.RollbackTo(mark);
                 this.ReleaseNotifierArrays();
@@ -554,12 +467,12 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         var timing = Volatile.Read(ref notifierTiming);
         long start = timing == null ? 0 : Stopwatch.GetTimestamp();
-        byte* head = *(byte**)(this.gameBase + (nint)RvaNotifierHead);
+        byte* head = *(byte**)(gameBase + notifierHead);
         ulong* first = (ulong*)this.activeLoop1Mem;
         ulong* second = (ulong*)this.activeLoop2Mem;
         var counts = pairedNotifier
-            ? NotifierFilter.Paired((ulong)this.gameBase, head, first, second, MaxCompactNodes)
-            : NotifierFilter.Legacy((ulong)this.gameBase, head, first, second, MaxCompactNodes);
+            ? notifierFilter!.Paired((ulong)this.gameBase, head, first, second, MaxCompactNodes)
+            : notifierFilter!.Legacy((ulong)this.gameBase, head, first, second, MaxCompactNodes);
         this.notifierCfg->TotalListCount = counts.Total;
         this.notifierCfg->ActiveLoop1Count = counts.First;
         this.notifierCfg->ActiveLoop2Count = counts.Second;
@@ -567,49 +480,40 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         if (timing != null) timing.Record(Stopwatch.GetTimestamp() - start, counts.Total);
     }
 
-    private void InstallFontMapHook()
+    private void InstallFontMapHook(ClientGroup g)
     {
-        nint target = this.gameBase + (nint)RvaFontMapFind;
-        if (!NativeMem.VerifyBytes(target, SigFontMapFind) ||
-            !NativeMem.VerifyBytes(this.gameBase + (nint)RvaFontBucketLookup, SigFontBucketLookup))
-        {
-            this.log.Warning("[LithiumXIV] FontMapFind (0x06E8A60) sig mismatch; skipped.");
-            return;
-        }
+        nint target = gameBase + g[P.Font].Rva;
+        var signature = g[P.Font].Bytes;
+        if (!NativeMem.VerifyBytes(target, signature)) return;
 
-        nint tramp = this.PlaceCode(NativeMem.BuildTrampolineBytes(target, SigFontMapFind.AsSpan(0, 5)));
+        nint tramp = this.PlaceCode(NativeMem.BuildTrampolineBytes(target, signature.AsSpan(0, 5)));
 
         this.fontCfg->Enabled = FontMapConfig.FullBucket;
         this.fontCfg->HashPrefixTable = (ulong)this.PlaceCode(StubBuilders.BuildFontHashPrefixTable());
         this.fontCfg->OrigTrampoline = (ulong)tramp;
 
         nint stub = this.PlaceCode(StubBuilders.BuildFontMapStub((ulong)this.fontCfg));
-        this.fontHookActive = this.ApplyJmpPatch("FontMap", target, stub, SigFontMapFind);
+        this.fontHookActive = this.ApplyJmpPatch("FontMap", target, stub, signature);
     }
 
-    private void InstallCbReuseHook()
+    private void InstallCbReuseHook(ClientGroup g)
     {
-        nint fn = this.gameBase + (nint)RvaCbAcquire;
-        if (!NativeMem.VerifyBytes(fn, SigCbAcquire))
-        {
-            this.log.Warning("[LithiumXIV] CbAcquire (0x021DA50) sig mismatch; skipped.");
-            return;
-        }
+        var fn = g[P.Acquire];
+        if (!NativeMem.VerifyBytes(gameBase + fn.Rva, fn.Bytes)) return;
 
         this.cbCfg->Enabled = 1;
         this.cbCfg->Stats = 0;
-        this.cbCfg->AllocHolderAddr = (ulong)(this.gameBase + (nint)RvaAllocHolder);
-        this.cbCfg->ExpectedVtable = (ulong)(this.gameBase + (nint)RvaSmallAllocVtable);
-        this.cbCfg->WrapperVtable = (ulong)(this.gameBase + (nint)RvaAllocWrapperVtable);
-        this.cbCfg->WrapperInner = AllocWrapperInner;
+        this.cbCfg->AllocHolderAddr = (ulong)(gameBase + g["Holder"]);
+        this.cbCfg->ExpectedVtable = (ulong)(gameBase + g["Small"]);
+        this.cbCfg->WrapperVtable = (ulong)(gameBase + g["Wrapper"]);
+        this.cbCfg->WrapperInner = 0x90;
 
-        nint site = this.gameBase + (nint)RvaCbReuseSite;
+        nint site = gameBase + fn.Rva + 0x5A;
         nint stub = this.PlaceStub("CbReuse",
-            StubBuilders.BuildCbReuseStub((ulong)this.cbCfg, (ulong)(this.gameBase + (nint)RvaCbEpilog), (ulong)(this.gameBase + (nint)RvaCbCont)),
+            StubBuilders.BuildCbReuseStub((ulong)this.cbCfg, (ulong)(site + 0x48), (ulong)(site + 7)),
             GeneratedStubs.CbReuse_Unwind, site);
-        int siteOff = (int)(RvaCbReuseSite - RvaCbAcquire);
-        this.cbHookActive = this.ApplyJmpPatch("CbReuse", site, stub, SigCbAcquire[siteOff..]);
-        if (this.cbHookActive) this.InstallCbCommitHook();
+        this.cbHookActive = this.ApplyJmpPatch("CbReuse", site, stub, fn.Bytes[0x5A..]);
+        if (this.cbHookActive) this.InstallCbCommitHook(g);
     }
 
     /// <summary>
@@ -617,27 +521,22 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     /// them in a stash keyed by buffer instead. Blocks stay owned by the game's allocator and are freed when displaced;
     /// at most StashSlots blocks are held, and they stay held if the plugin unloads.
     /// </summary>
-    private void InstallCbCommitHook()
+    private void InstallCbCommitHook(ClientGroup g)
     {
-        nint fn = this.gameBase + (nint)RvaCbCommit;
-        if (!NativeMem.VerifyBytes(fn, SigCbCommit))
-        {
-            this.log.Warning("[LithiumXIV] CbCommit (0x0232080) sig mismatch; stash skipped.");
-            return;
-        }
+        var fn = g[P.Commit];
+        if (!NativeMem.VerifyBytes(gameBase + fn.Rva, fn.Bytes)) return;
 
         this.stashTable = NativeMem.VirtualAlloc(0, (nuint)(CbReuseConfig.StashSlots * 16), NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
         if (this.stashTable == 0) return;
         this.cbCfg->StashTable = (ulong)this.stashTable;
         this.cbCfg->StashEnabled = 1;
 
-        nint site = this.gameBase + (nint)RvaCbCommitSite;
+        nint site = gameBase + fn.Rva + 0x70;
         nint stub = this.PlaceStub("CbCommit",
-            StubBuilders.BuildCbCommitStub((ulong)this.cbCfg, (ulong)(this.gameBase + (nint)RvaCbCommitFree),
-                (ulong)(this.gameBase + (nint)RvaCbCommitSkip), (ulong)(this.gameBase + (nint)RvaCbCommitBack)),
+            StubBuilders.BuildCbCommitStub((ulong)this.cbCfg, (ulong)(site + 12),
+                (ulong)(site + 0x40), (ulong)(site + 7)),
             GeneratedStubs.CbCommit_Unwind, site);
-        int siteOff = (int)(RvaCbCommitSite - RvaCbCommit);
-        this.cbCommitActive = this.ApplyJmpPatch("CbCommit", site, stub, SigCbCommit[siteOff..]);
+        this.cbCommitActive = this.ApplyJmpPatch("CbCommit", site, stub, fn.Bytes[0x70..]);
         if (!this.cbCommitActive) this.cbCfg->StashEnabled = 0; // the table stays allocated: nothing was published yet, but keep it simple
     }
 
@@ -949,16 +848,16 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             $"[LithiumXIV {Version}] 运行状态:\n" +
             CrowdStatus()+$" cas={dispatch[0]} drain={dispatch[1]} wait={*waitConfig} 首次短停={(uint)waitConfig[1]}\n" +
             $"  single 单任务唤醒={(!this.singleActive ? "未激活" : *this.single != 0 ? "开" : "关")} | pose 骨骼同步={(!this.poseActive ? "未激活" : *this.pose != 0 ? "开" : "关")}\n" +
-            $"  1A. 线程池唤醒限流 (0x610B0): {(this.wakeHookActive ? (this.wakeCfg->Enabled != 0 ? $"开 (上限={this.wakeCfg->MaxActiveWorkers}, 接力={(this.wakeCfg->ChainEnabled == 2 ? "双路" : this.wakeCfg->ChainEnabled != 0 ? "单路" : "关")})" : "暂停") : "未激活")} | " +
+            $"  1A. 线程池唤醒限流: {(this.wakeHookActive ? (this.wakeCfg->Enabled != 0 ? $"开 (上限={this.wakeCfg->MaxActiveWorkers}, 接力={(this.wakeCfg->ChainEnabled == 2 ? "双路" : this.wakeCfg->ChainEnabled != 0 ? "单路" : "关")})" : "暂停") : "未激活")} | " +
             $"调用={this.wakeCfg->TotalCalls:N0}, 主线程SetEvent={avgWake:F2}次/批, 接力唤醒={avgChain:F2}次/批\n" +
-            $"  1B. Worker短自旋 (0x60230): {(this.spinHookActive ? (this.spinCfg->Enabled != 0 ? $"开 ({spinMode})" : "暂停") : "未激活")} | " +
+            $"  1B. Worker短自旋: {(this.spinHookActive ? (this.spinCfg->Enabled != 0 ? $"开 ({spinMode})" : "暂停") : "未激活")} | " +
             $"免睡眠={this.spinCfg->SpinSaves:N0}/{spinTot:N0} ({spinRate:F1}%) | 栅栏释放={(this.barrierHookActive ? $"开, {this.spinCfg->BarrierCalls:N0}次" : "未激活")} | TSC={this.tscPerMicro:F0}/us\n" +
-            $"  2. 渲染活跃紧凑数组 (0x2267E0): {(this.notifierHookActive ? (this.notifierCfg->Enabled != 0 ? "开" : "暂停") : "未激活")} notifier={NotifierMode} | " +
+            $"  2. 渲染活跃紧凑数组: {(this.notifierHookActive ? (this.notifierCfg->Enabled != 0 ? "开" : "暂停") : "未激活")} notifier={NotifierMode} | " +
             $"Loop1={FormatNotifierCount(this.notifierCfg->ActiveLoop1Count, this.notifierCfg->TotalListCount)}, Loop2={FormatNotifierCount(this.notifierCfg->ActiveLoop2Count, this.notifierCfg->TotalListCount)} | 重建={rebuilds:N0}次{rebuildRate}\n" +
-            $"  3. 字体哈希查找快路径 (0x6E8A60) {(this.fontHookActive ? fontMode : "未激活")} | " +
+            $"  3. 字体哈希查找快路径 {(this.fontHookActive ? fontMode : "未激活")} | " +
             $"命中={fontHits:N0}/{fontTot:N0} ({fontRate:F2}%)，其中桶内后续节点={this.fontCfg->ChainHits:N0} | " +
             $"回退={fontMisses:N0} | 32 位键命中={wideHits:N0}/{wideLookups:N0}\n" +
-            $"  4. 绘制临时缓冲复用 (0x21DA50/0x232080): {(this.cbHookActive ? (this.cbCfg->Enabled != 0 ? $"开, {stashMode}, 四路={cbCfg->FourWay}" : "暂停") : "未激活")} | {cbStats}\n" +
+            $"  4. 绘制临时缓冲复用: {(this.cbHookActive ? (this.cbCfg->Enabled != 0 ? $"开, {stashMode}, 四路={cbCfg->FourWay}" : "暂停") : "未激活")} | {cbStats}\n" +
             $"  栈展开信息: {this.unwindState}");
     }
 
@@ -966,7 +865,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     private void SetNotifierEnabled(int enabled, bool paired = false)
     {
-        nint lockAddr = this.gameBase + (nint)RvaNotifierLock;
+        nint lockAddr = gameBase + notifierLock;
         NativeMem.EnterCriticalSection(lockAddr);
         try
         {
@@ -980,7 +879,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private void ScanNotifierBreakdown()
     {
         int tot, c1, c2;
-        nint lockAddr = this.gameBase + (nint)RvaNotifierLock;
+        nint lockAddr = gameBase + notifierLock;
         NativeMem.EnterCriticalSection(lockAddr);
         try
         {
@@ -1050,7 +949,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         // Both notifier walks and mutation stubs enter with the game lock held. Every later walk, including
         // one through a patch we could not restore, will take the disabled path without calling managed code.
-        nint lockAddr = this.gameBase + (nint)RvaNotifierLock;
+        nint lockAddr = gameBase + notifierLock;
         if (this.activeLoop1Mem != 0 || this.activeLoop2Mem != 0)
         {
             NativeMem.EnterCriticalSection(lockAddr);

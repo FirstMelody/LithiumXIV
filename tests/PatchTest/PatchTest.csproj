@@ -10,6 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/LithiumXIV/ClientResolver.cs" Link="ClientResolver.cs" />
+    <Compile Include="../../src/LithiumXIV/ClientPatterns.cs" Link="ClientPatterns.cs" />
     <Compile Include="../../src/LithiumXIV/NativeEmitter.cs" Link="NativeEmitter.cs" />
     <Compile Include="../../src/LithiumXIV/StubBuilders.cs" Link="StubBuilders.cs" />
     <Compile Include="../../src/LithiumXIV/FrameStats.cs" Link="FrameStats.cs" />

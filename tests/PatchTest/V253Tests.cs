@@ -1,7 +1,7 @@
 using LithiumXIV;
 using System.Reflection.PortableExecutable;
 using System.Diagnostics;
-using System.Security.Cryptography;
+using P = LithiumXIV.ClientPatterns;
 using System.Runtime.InteropServices;
 
 internal static unsafe partial class Program
@@ -9,7 +9,7 @@ internal static unsafe partial class Program
     [DllImport("kernel32.dll")]
     private static extern bool RtlDeleteFunctionTable(nint table);
 
-    private static void Verify253Frames(PEReader pe, nint m)
+    private static void Verify253Frames(PEReader pe, nint m, ClientResolver layout)
     {
         // Read only metadata. No execution of the client image or imports.
         var header = pe.PEHeaders.PEHeader!;
@@ -28,11 +28,11 @@ internal static unsafe partial class Program
         {
             var none = Array.Empty<(byte, byte, byte)>();
             int split = GeneratedStubs.Pose_Split;
-            string? error = reg.Add(m + 0x3000, GeneratedStubs.Single.Length, none, image + 0x618fa)
-                ?? reg.Add(m + 0x8000, split, none, image + 0x1efced0)
-                ?? reg.Add(m + 0x8000 + split, GeneratedStubs.Pose.Length - split, none, image + 0x1efcee0)
-                ?? reg.Add(m+0x5000,GeneratedStubs.Sample.Length,none,image+0x25d5d1)
-                ?? reg.Add(m+0x5200,GeneratedStubs.Gather.Length,none,image+0x23bc48)
+            string? error = reg.Add(m + 0x3000, GeneratedStubs.Single.Length, none, image + layout.Single!["Single"])
+                ?? reg.Add(m + 0x8000, split, none, image + layout.Pose!["Pose"] + 0x20)
+                ?? reg.Add(m + 0x8000 + split, GeneratedStubs.Pose.Length - split, none, image + layout.Pose!["Pose"] + 0x30)
+                ?? reg.Add(m+0x5000,GeneratedStubs.Sample.Length,none,image + layout.Animation!["Sample"] + 0xB1)
+                ?? reg.Add(m+0x5200,GeneratedStubs.Gather.Length,none,image + layout.Gather!["Gather"] + 0x98)
                 ?? reg.Register();
             if (error != null) throw new Exception(error);
             ExpectFrame("single real client", m + 0x3020, 20, new[] { (R_RSI, 10), (R_RBP, 16), (R_RDI, 11), (R_RBX, 12) }, 13);
@@ -57,19 +57,14 @@ internal static unsafe partial class Program
         }
         using var stream = File.OpenRead(exe);
         using var pe = new PEReader(stream);
-        byte[] Body(int rva, int size, string hash)
-        {
-            var b = pe.GetSectionData(rva).GetContent(0, size).ToArray();
-            if (!SHA256.HashData(b).AsSpan().SequenceEqual(Convert.FromHexString(hash))) throw new InvalidDataException("Unsupported client");
-            return b;
-        }
-        Test254(Body);
-        Test259(Body);
+        var layout = VerifyClient(pe);
+        Test254(layout.Gather!);
+        Test259(layout);
         nint m = NativeMem.VirtualAlloc(0, 0x10000, 0x3000, 0x40);
         if (m == 0) throw new OutOfMemoryException();
         int* cfg = (int*)(m + 0xf000);
-        var jobs = Body(0x618fa, 0xd5, "1feff34611e537f01acfb84eabee34660e9e0ebd4163e9122dec0c48874c9786");
-        var pose = Body(0x1efceb0, 0x1b6, "cf7d63c5a6d3bd7efe1dfcb36f4cbed91002b070a0d02568f2a9f1dcb077d76e");
+        var jobs = layout.Single![P.Single].Bytes;
+        var pose = layout.Pose![P.Pose].Bytes;
         void Redirect(nint addr, nint dest, byte[] expected)
         {
             var j = NativeMem.MakeJmpRel32(addr, dest, out bool ok);
@@ -92,7 +87,7 @@ internal static unsafe partial class Program
         }
         *(nint*)(m + 0x4000) = m + 0x4100;
         NativeMem.CopyToExec(m + 0x4100, Hex("FF 01 C3"));
-        NativeMem.CopyToExec(m + 0x3000, StubBuilders.Single((ulong)cfg, (ulong)(b - 0x618fa)));
+        NativeMem.CopyToExec(m + 0x3000, StubBuilders.Single((ulong)cfg, (ulong)b));
         Redirect(b, m + 0x3000, jobs[..5]);
         var q = (byte*)(m + 0x5000);
         var list = (nint*)(q + 0x40);
@@ -182,8 +177,8 @@ internal static unsafe partial class Program
             NativeMem.CopyToExec(entry, pose);
             *(int*)(entry + 0xc4) = (int)(m + 0x9000 - entry - 0xc8);
         }
-        NativeMem.CopyToExec(m + 0x8000, StubBuilders.Pose((ulong)cfg, (ulong)(fast - 0x1efceb0)));
-        Verify253Frames(pe, m);
+        NativeMem.CopyToExec(m + 0x8000, StubBuilders.Pose((ulong)cfg, (ulong)fast));
+        Verify253Frames(pe, m, layout);
         Redirect(fast + 0x20, m + 0x8000, pose[0x20..0x25]);
         var state = (byte*)Alloc(0x20000);
         var sk = state + 128; *(byte**)state = sk;

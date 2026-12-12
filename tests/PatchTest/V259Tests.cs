@@ -3,7 +3,7 @@ using LithiumXIV;
 
 internal static unsafe partial class Program
 {
-    private static void Test259(Func<int,int,string,byte[]> body)
+    private static void Test259(ClientResolver layout)
     {
         if (!System.Runtime.Intrinsics.X86.Avx.IsSupported) return;
         var page = NativeMem.VirtualAlloc(0,0x10000,0x3000,0x40);
@@ -16,14 +16,13 @@ internal static unsafe partial class Program
         {
             string name=bind?"bind":"local";
             int mask=bind?2:1, counter=bind?128:64;
-            int rva=bind?0x1EFDA60:0x1EFCB20, offset=bind?0x18:0x19;
-            var exact=bind ? body(rva,0x8F,"75E20CAA3FDAAC3BBDBA84C8CF5AC278C9999EA4976D3B912F34281D2D8B7551")
-                           : body(rva,0x5B,"B77CD96E0687C7F37F0A71F44E2A82520313DC98B168B998F36C7E52E9D99D8C");
+            int offset=bind?0x18:0x19;
+            var exact = bind ? layout.BindCopy![ClientPatterns.BindCopy].Bytes
+                             : layout.LocalCopy![ClientPatterns.LocalCopy].Bytes;
             nint orig=page+0x1000, patched=page+0x2000, fast=page+0x3000;
             NativeMem.CopyToExec(orig,exact);
             NativeMem.CopyToExec(patched,exact);
-            ulong image=(ulong)(patched-rva);
-            var code=bind?StubBuilders.BindCopy((ulong)cfg,image):StubBuilders.LocalCopy((ulong)cfg,image);
+            var code=bind?StubBuilders.BindCopy((ulong)cfg,(ulong)patched):StubBuilders.LocalCopy((ulong)cfg,(ulong)patched);
             NativeMem.CopyToExec(fast,code);
             var jmp=NativeMem.MakeJmpRel32(patched+offset,fast,out bool inRange);
             byte[] padding=exact.AsSpan(offset,5).ToArray();

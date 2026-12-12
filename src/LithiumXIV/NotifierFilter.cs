@@ -5,25 +5,18 @@ namespace LithiumXIV;
 
 // Caller owns the game notifier lock and the two non-overlapping arrays.
 // No cache or native pointer survives the callback.
-internal static unsafe class NotifierFilter
+internal sealed unsafe class NotifierFilter(
+    uint RvaNoopVf1, uint RvaNoopVf2,
+    uint RvaBuf1Vf1, uint RvaBuf1Vf2,
+    uint RvaBuf2Vf1, uint RvaBuf2Vf2,
+    uint RvaBuf3Vf1, uint RvaBuf3Vf2,
+    uint RvaTexVf1, uint RvaTexVf2)
 {
-    // Known Notifier vfuncs (verified 100% of 19,092 nodes)
-    private const uint RvaNoopVf1          = 0x01F1740; // ret 0
-    private const uint RvaNoopVf2          = 0x01F1750; // ret 0
-    private const uint RvaBuf1Vf1          = 0x021DF20; // flags @ +0x1C (& 0x11)
-    private const uint RvaBuf1Vf2          = 0x021DFB0;
-    private const uint RvaBuf2Vf1          = 0x021EDC0; // flags @ +0x20 (& 0x11 && !0x40)
-    private const uint RvaBuf2Vf2          = 0x021EE50;
-    private const uint RvaBuf3Vf1          = 0x021E690; // flags @ +0x1C (& 0x11)
-    private const uint RvaBuf3Vf2          = 0x021E720;
-    private const uint RvaTexVf1           = 0x021A4E0; // flags @ +0x3C (& 0x100010 == 0x100010)
-    private const uint RvaTexVf2           = 0x021A5F0; // flags @ +0x3C (& 0x100010 == 0x100010 || & 0x2000 != 0)
-
     internal const int VisitLimit = 200000;
     internal readonly record struct Counts(int Total, int First, int Second);
 
     // Original 2.5.9 traversal, also the A/B control.
-    internal static Counts Legacy(ulong baseAddr, byte* node, ulong* arr1, ulong* arr2, int capacity)
+    internal Counts Legacy(ulong baseAddr, byte* node, ulong* arr1, ulong* arr2, int capacity)
     {
         ulong noop1 = baseAddr + RvaNoopVf1;
         ulong noop2 = baseAddr + RvaNoopVf2;
@@ -79,7 +72,7 @@ internal static unsafe class NotifierFilter
 
     // Only combine *exact* pairs. This reads the same two pointer-sized entries
     // as Legacy, using an unaligned load, without touching a third entry.
-    internal static Counts Paired(ulong baseAddr, byte* node, ulong* arr1, ulong* arr2, int capacity)
+    internal Counts Paired(ulong baseAddr, byte* node, ulong* arr1, ulong* arr2, int capacity)
     {
         var noop = Vector128.Create(baseAddr + RvaNoopVf1, baseAddr + RvaNoopVf2);
         var buf1 = Vector128.Create(baseAddr + RvaBuf1Vf1, baseAddr + RvaBuf1Vf2);
@@ -134,7 +127,7 @@ internal static unsafe class NotifierFilter
 
     // Preserve independent slot semantics for subclasses and unknown vfuncs.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Mixed(ulong b, byte* p, ulong vf1, ulong vf2)
+    private int Mixed(ulong b, byte* p, ulong vf1, ulong vf2)
     {
         int mask = 0;
         if (vf2 != b + RvaNoopVf2)
