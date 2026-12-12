@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using LithiumXIV;
 internal static unsafe partial class Program
 {
-    private static void Test254(Func<int,int,string,byte[]> body)
+    private static void Test254(ClientGroup group)
     {
         nint m=NativeMem.VirtualAlloc(0,0x2000000,0x3000,0x40);
         byte* cfg=(byte*)Alloc(0x23000);
@@ -13,13 +13,26 @@ internal static unsafe partial class Program
             byte[] branch=NativeMem.MakeJmpRel32(m+site,m+target,out bool ok);
             if(!ok||!NativeMem.TryAtomicPatch(m+site,branch,null,out _))throw new Exception("install");
         }
-        Put(0x23bbb0,body(0x23bbb0,0x21b,"21446728ff4f0f48e09bc0b245048b4f629737c72d7eebefd559bcd19efd8368"));
-        Put(0x216430,body(0x216430,0x1c0,"42b6b73d429cb6f61658fcb0aa88b2b8919b1af28b61fb25112f7f5b7a24217b"));
-        Put(0x1da4ff0,Hex("48 B8").Concat(BitConverter.GetBytes((long)GetProcAddress(GetModuleHandleW("ntdll.dll"),"memcpy"))).Concat(Hex("FF E0")).ToArray());
-        if(*(long*)(m+0x1da4ff2)==0)throw new Exception("memcpy");
-        Put(0x1000,StubBuilders.Gather((ulong)cfg,(ulong)m));
-        Install(0x23bc48,0x1000);
-        var gather=(delegate* unmanaged<nint,int*,int,nint,nint>)(m+0x23bbb0);
+        // Rebase the two verified bodies into isolated test slots. Redirect only their
+        // external calls to the local merge copy and the OS memcpy recording target.
+        const int sort = 0x10000, merge = 0x11000, copy = 0x12000;
+        void Place(Pattern pattern, int start)
+        {
+            byte[] bytes = group[pattern].Bytes.ToArray();
+            foreach (var op in pattern.Operands)
+            {
+                int destination = op.Name switch { "Merge" => merge, "Memcpy" => copy, _ => throw new InvalidDataException() };
+                BitConverter.GetBytes(destination - start - op.Offset - 4).CopyTo(bytes, op.Offset);
+            }
+            Put(start, bytes);
+        }
+        Place(ClientPatterns.Gather, sort);
+        Place(ClientPatterns.Merge, merge);
+        Put(copy,Hex("48 B8").Concat(BitConverter.GetBytes((long)GetProcAddress(GetModuleHandleW("ntdll.dll"),"memcpy"))).Concat(Hex("FF E0")).ToArray());
+        if(*(long*)(m+copy+2)==0)throw new Exception("memcpy");
+        Put(0x1000,StubBuilders.Gather((ulong)cfg,(ulong)(m+sort)));
+        Install(sort+0x98,0x1000);
+        var gather=(delegate* unmanaged<nint,int*,int,nint,nint>)(m+sort);
         var rng=new Random(254);
         nint ctx=m+0x5000,src=m+0x1000000,dst=m+0x1200000;
         foreach(int n in new[]{1,17,511,512,513,767,768,769,1023,1024,1600,2047,2048,2049,4031,8190,16376}){
@@ -68,8 +81,8 @@ internal static unsafe partial class Program
         Put(0x25d5d6,Hex("B8 01 00 00 00 EB 00 48 81 C4 B0 00 00 00 41 5C C3"));
         Put(0x25d7b1,Hex("31 C0 48 81 C4 B0 00 00 00 41 5C C3"));
         Put(0x258e45,Hex("FF 41 48 C3"));
-        Put(0x2000,StubBuilders.Sample((ulong)cfg,(ulong)m));
-        Put(0x3000,StubBuilders.Finish((ulong)cfg,(ulong)m));
+        Put(0x2000,StubBuilders.Sample((ulong)cfg,(ulong)(m+0x25d520),(ulong)(m+0x2078e0)));
+        Put(0x3000,StubBuilders.Finish((ulong)cfg,(ulong)(m+0x258e40)));
         // push r12; allocate shadow and locals; set partial offset, mode, skeleton.
         var head=Hex("41 54 48 81 EC B0 00 00 00 4D 89 CC 44 88 84 24 98 00 00 00 48 89 94 24 A0 00 00 00 90 90 90 90");
         Put(0x4000,head);Install(0x4000+head.Length,0x2000);

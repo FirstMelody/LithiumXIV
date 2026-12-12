@@ -30,6 +30,10 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-dalamud.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'dalamud-cn')
 
+      - name: Check client compatibility and fail-closed behavior
+        shell: pwsh
+        run: dotnet run --project tests/CompatibilityTest -c Release
+
       - name: Run patch regression tests
         shell: pwsh
         run: dotnet run --project tests/PatchTest -c Release

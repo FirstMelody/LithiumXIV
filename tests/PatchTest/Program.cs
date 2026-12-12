@@ -56,6 +56,7 @@ internal static unsafe partial class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["--resolve-only", var path]) return InspectClient(path);
         dump = args.Contains("--dump");
         // A one-slot hole below a reserved region. This used to be skipped
         // when the scanner queried only the last page in the hole.
@@ -83,6 +84,7 @@ internal static unsafe partial class Program
 
         if (args.Contains("--only253") && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FOPT_GAME_EXE")))
             throw new InvalidOperationException("--only253 requires FOPT_GAME_EXE");
+        TestPatterns();
         Run253();
         if (args.Contains("--only253")) return failures;
         TestWorkerSpin();

@@ -100,31 +100,31 @@ internal struct FontMapConfig
 /// </summary>
 internal static class StubBuilders
 {
-    public static byte[] Single(ulong cfg, ulong image) => Fill(GeneratedStubs.Single,
-        (GeneratedStubs.Single_SingleCfg,cfg), (GeneratedStubs.Single_Skip,image+0x619C3),
-        (GeneratedStubs.Single_Recheck,image+0x619AB), (GeneratedStubs.Single_Cont,image+0x6192F),
-        (GeneratedStubs.Single_Back,image+0x618FF), (GeneratedStubs.Single_Epilog,image+0x6197A));
+    public static byte[] Single(ulong cfg, ulong start) => Fill(GeneratedStubs.Single,
+        (GeneratedStubs.Single_SingleCfg,cfg), (GeneratedStubs.Single_Skip,start + 0xC9),
+        (GeneratedStubs.Single_Recheck,start + 0xB1), (GeneratedStubs.Single_Cont,start + 0x35),
+        (GeneratedStubs.Single_Back,start + 0x5), (GeneratedStubs.Single_Epilog,start + 0x80));
 
-    public static byte[] Pose(ulong cfg, ulong image) => Fill(GeneratedStubs.Pose,
-        (GeneratedStubs.Pose_PoseCfg,cfg), (GeneratedStubs.Pose_Epilog,image+0x1EFD054),
-        (GeneratedStubs.Pose_Back,image+0x1EFCED6), (GeneratedStubs.Pose_Skip,image+0x1EFD058));
+    public static byte[] Pose(ulong cfg, ulong start) => Fill(GeneratedStubs.Pose,
+        (GeneratedStubs.Pose_PoseCfg,cfg), (GeneratedStubs.Pose_Epilog,start + 0x1A4),
+        (GeneratedStubs.Pose_Back,start + 0x26), (GeneratedStubs.Pose_Skip,start + 0x1A8));
 
-    public static byte[] LocalCopy(ulong cfg, ulong image) => Fill(GeneratedStubs.LocalCopy,
+    public static byte[] LocalCopy(ulong cfg, ulong start) => Fill(GeneratedStubs.LocalCopy,
         (GeneratedStubs.LocalCopy_Crowd,cfg), (GeneratedStubs.LocalCopy_Crowd2,cfg),
-        (GeneratedStubs.LocalCopy_Back,image+0x1EFCB40), (GeneratedStubs.LocalCopy_Epilog,image+0x1EFCB73));
+        (GeneratedStubs.LocalCopy_Back,start + 0x20), (GeneratedStubs.LocalCopy_Epilog,start + 0x53));
 
-    public static byte[] BindCopy(ulong cfg, ulong image) => Fill(GeneratedStubs.BindCopy,
+    public static byte[] BindCopy(ulong cfg, ulong start) => Fill(GeneratedStubs.BindCopy,
         (GeneratedStubs.BindCopy_Crowd,cfg), (GeneratedStubs.BindCopy_Crowd2,cfg),
-        (GeneratedStubs.BindCopy_Back,image+0x1EFDA80), (GeneratedStubs.BindCopy_Epilog,image+0x1EFDAC0));
+        (GeneratedStubs.BindCopy_Back,start + 0x20), (GeneratedStubs.BindCopy_Epilog,start + 0x60));
 
-    public static byte[] Sample(ulong cfg, ulong image) => Fill(GeneratedStubs.Sample,
-        (GeneratedStubs.Sample_Crowd,cfg),(GeneratedStubs.Sample_ClockFn,image+0x2078E0),
-        (GeneratedStubs.Sample_Skip,image+0x25D7B1),(GeneratedStubs.Sample_Back,image+0x25D5D6));
-    public static byte[] Finish(ulong cfg, ulong image) => Fill(GeneratedStubs.Finish,
-        (GeneratedStubs.Finish_Crowd,cfg),(GeneratedStubs.Finish_Back,image+0x258E45));
-    public static byte[] Gather(ulong cfg, ulong image) => Fill(GeneratedStubs.Gather,
-        (GeneratedStubs.Gather_Crowd,cfg),(GeneratedStubs.Gather_Epilog,image+0x23BDA5),(GeneratedStubs.Gather_Epilog2,image+0x23BDA5),
-        (GeneratedStubs.Gather_Back,image+0x23BC4E));
+    public static byte[] Sample(ulong cfg, ulong start, ulong clock) => Fill(GeneratedStubs.Sample,
+        (GeneratedStubs.Sample_Crowd,cfg),(GeneratedStubs.Sample_ClockFn,clock),
+        (GeneratedStubs.Sample_Skip,start + 0x291),(GeneratedStubs.Sample_Back,start + 0xB6));
+    public static byte[] Finish(ulong cfg, ulong start) => Fill(GeneratedStubs.Finish,
+        (GeneratedStubs.Finish_Crowd,cfg),(GeneratedStubs.Finish_Back,start + 0x5));
+    public static byte[] Gather(ulong cfg, ulong start) => Fill(GeneratedStubs.Gather,
+        (GeneratedStubs.Gather_Crowd,cfg),(GeneratedStubs.Gather_Epilog,start + 0x1F5),(GeneratedStubs.Gather_Epilog2,start + 0x1F5),
+        (GeneratedStubs.Gather_Back,start + 0x9E));
 
     private static byte[] Fill(byte[] template, params (int Offset, ulong Value)[] holes)
     {
