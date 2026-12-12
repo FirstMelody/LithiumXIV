@@ -5,10 +5,10 @@
     "InternalName": "LithiumXIV",
     "RepoUrl": "https://github.com/FirstMelody/LithiumXIV",
     "IconUrl": "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
-    "AssemblyVersion": "2.5.13.0",
-    "Description": "适用于国服 2026.11.25.0000.0000 的性能优化测试版。提供工作线程接力唤醒、短自旋、绘制缓冲复用、渲染资源遍历、骨骼同步和字体查找优化。包含人群姿势降频和渲染命令排序。加载时校验客户端映像和原始指令，默认执行 /fopt all on。远处和视野外玩家动作刷新频率可能降低。\n用 /fopt status 查看状态，/fopt bench 5 记录帧时间，/fopt all off 暂停优化。请勿与使用同一命令的开发版同时加载。",
-    "Punchline": "FF14 国服主线程与渲染优化，内置帧时间测量",
-    "ApplicableVersion": "2026.11.25.0000.0000",
+    "AssemblyVersion": "2.6.0.0",
+    "Description": "加载时自动开启兼容的优化，可用 /fopt all off 暂停。\n远处或视野外的玩家动作刷新频率可能降低。",
+    "Punchline": "主线程与渲染优化，支持国服和国际服",
+    "ApplicableVersion": "any",
     "Tags": [
       "performance",
       "fps",
@@ -21,10 +21,10 @@
     "CanUnloadAsync": false,
     "LoadPriority": 0,
     "AcceptsFeedback": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.5.13/LithiumXIV.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.5.13/LithiumXIV.zip",
+    "DownloadLinkInstall": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.0/LithiumXIV.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.0/LithiumXIV.zip",
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1797048048
+    "LastUpdate": 1797082743
   }
 ]
