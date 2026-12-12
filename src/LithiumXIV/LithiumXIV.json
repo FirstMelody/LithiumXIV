@@ -4,8 +4,8 @@
   "InternalName": "LithiumXIV",
   "RepoUrl": "https://github.com/FirstMelody/LithiumXIV",
   "IconUrl": "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
-  "AssemblyVersion": "2.5.12.0",
-  "Description": "适用于国服 2026.11.25.0000.0000 的性能优化测试版。提供工作线程接力唤醒、短自旋、绘制缓冲复用、渲染资源遍历、骨骼同步和字体查找优化。可选人群姿势降频和渲染命令排序。加载时校验客户端映像和原始指令。\n用 /fopt status 查看状态，/fopt bench 5 记录帧时间，/fopt all off 暂停优化。请勿与使用同一命令的开发版同时加载。",
+  "AssemblyVersion": "2.5.13.0",
+  "Description": "适用于国服 2026.11.25.0000.0000 的性能优化测试版。提供工作线程接力唤醒、短自旋、绘制缓冲复用、渲染资源遍历、骨骼同步和字体查找优化。包含人群姿势降频和渲染命令排序。加载时校验客户端映像和原始指令，默认执行 /fopt all on。远处和视野外玩家动作刷新频率可能降低。\n用 /fopt status 查看状态，/fopt bench 5 记录帧时间，/fopt all off 暂停优化。请勿与使用同一命令的开发版同时加载。",
   "Punchline": "FF14 国服主线程与渲染优化，内置帧时间测量",
   "ApplicableVersion": "2026.11.25.0000.0000",
   "Tags": [

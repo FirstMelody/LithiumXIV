@@ -15,11 +15,12 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 3. 输入 `/xlplugins`，在可用插件中搜索 **LithiumXIV** 并安装。进游戏后用 `/fopt status` 核对各模块。
 
-## 2.5.12 公开测试版
+## 2.5.13 公开测试版
 
+- **每次加载都应用 `/fopt all on`**，只启用通过客户端校验且硬件支持的模块。开关只影响本次加载。可用 `/fopt all off` 暂停，重新加载会恢复全开。
 - 默认启用工作线程唤醒限流、单路接力和短自旋。初始上限为 6 个活跃工作线程，校准成功时最多自旋 25 微秒。双路接力可选。多个线程同时尝试唤醒同一目标时，只有成功的一方增加计数。
 - 默认启用绘制缓冲复用、单任务唤醒、渲染资源链表紧凑遍历和字体查找优化。骨骼同步快路径需要 AVX。各项功能以 `/fopt status` 为准。
-- 远处和视野外玩家姿势降频、渲染命令排序、四路缓冲暂存和姿势批量复制可单独打开。姿势降频可能降低远处人物的动作流畅度，战斗、副本及拍照等场景会暂停降频。
+- 远处和视野外玩家姿势降频、自适应渲染命令排序、四路缓冲暂存、姿势批量复制及 wait、cas、drain 默认开启。单独执行 /fopt lod off 和 /fopt cull off 可恢复完整姿势刷新。额外统计、双路接力与双槽过滤需单独选择。姿势降频可能降低远处人物的动作流畅度，战斗、副本及拍照等场景会暂停降频。
 - 从 2.4.1 升级时请注意，`spin` 的数值单位改为微秒，旧式循环次数用 `spin iter` 设置。请勿同时运行使用同一命令的开发版。更新客户端后若映像或指令校验失败，插件会跳过相应补丁。避免频繁热重载，已发布的原生代码页和未取回的缓冲可能保留至游戏退出。
 
 ## 同场景对照
@@ -32,7 +33,7 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 | --- | --- |
 | `/fopt status` / `/fopt probe` | 显示模块状态或把人群与渲染计数写入日志 |
 | `/fopt bench <2..30 或 stop>` | 测量指定秒数或停止 |
-| `/fopt all on` / `off` | 启用含姿势降频和批量复制在内的优化或全部暂停。重新启用与加载默认值不同 |
+| `/fopt all on` / `off` | 启用含姿势降频和批量复制在内的优化或全部暂停。加载时默认开启 |
 | `/fopt workers <1..16 或 on/off>` | 设置活跃线程上限 |
 | `/fopt chain <on/dual/off>` | 单路、双路接力或由调用方直接唤醒 |
 | `/fopt spin <微秒或 on/off>` / `/fopt spin iter <次数>` | 配置工作线程短自旋 |
@@ -67,8 +68,8 @@ dotnet run --project .\tests\NotifierTest -c Release
 推送 `main` 或提交 Pull Request 后，[GitHub Actions](https://github.com/FirstMelody/LithiumXIV/actions/workflows/build-release.yml) 会构建、测试并保存 ZIP。发布时，把版本标签推送到与 `main` 一致的提交。
 
 ```powershell
-git tag v2.5.12
-git push origin v2.5.12
+git tag v2.5.13
+git push origin v2.5.13
 ```
 
 Workflow 从标签生成插件版本，测试通过后上传 GitHub 预发布版。ZIP 的 SHA-256 校验通过后，Workflow 更新 `main` 上的第三方插件索引。

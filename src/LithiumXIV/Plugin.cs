@@ -12,7 +12,7 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.5.12";
+    private const string Version = "v2.5.13";
     private const string CommandUsage = "/fopt [status | ways on/off | cas on/off | drain on/off | bench <2..30|stop> | wait on/off | all on/off | lod on/off | cull on/off | gather on/legacy/off | single on/off | copy on/off/local/bind/stats | pose on/off | workers <1..16|on|off> | chain <on|dual|off> | spin <微秒|iter N|on|off> | cb <on|off|stats|clear> | notifier <on|paired|legacy|off|scan> | font <on|tail|off|clear>]";
 
     // Verified RVAs for FFXIV CN 2026.11.25.0000.0000 (guarded by exact byte signatures)
@@ -403,6 +403,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                     else if (item.name == "Pose") { this.poseActive = true; *this.pose = 1; }
                 }
             }
+            SetAllEnabled(true);
             this.unwindState = err ?? $"{this.unwind.Count} 段";
             if (err != null) this.log.Warning($"[LithiumXIV] Unwind table not registered: {err}");
 
@@ -770,24 +771,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 break;
             case "all":
                 if (val is not ("on" or "1" or "off" or "0")) { this.chatGui.Print("用法: /fopt all <on | off>"); return; }
-                int on = (val == "on" || val == "1") ? 1 : 0;
-                if (barrierHookActive && spinHookActive) Volatile.Write(ref *waitConfig, on);
-                if (wakeHookActive && spinHookActive)
-                {
-                    Volatile.Write(ref dispatch[0], on);
-                    Volatile.Write(ref dispatch[1], on);
-                }
-                if (crowd != null) Volatile.Write(ref *(int*)CopyConfig, on * copyAvailable);
-                if(crowd!=null){far=behind=LodActive && on!=0;if(gatherActive)Volatile.Write(ref *(int*)(crowd+4),on*2);if(on==0)ResetLod();}
-                if (this.singleActive) Volatile.Write(ref *this.single,on);
-                if (this.poseActive) Volatile.Write(ref *this.pose,on);
-                if (this.wakeHookActive) this.wakeCfg->Enabled = on;
-                if (this.spinHookActive) this.spinCfg->Enabled = on;
-                if (this.notifierHookActive) this.SetNotifierEnabled(on);
-                if (this.fontHookActive) this.fontCfg->Enabled = on == 1 ? FontMapConfig.FullBucket : FontMapConfig.Disabled;
-                if (this.cbHookActive) this.cbCfg->Enabled = on;
-                if (cbCommitActive) SetFourWay(on != 0);
-                this.chatGui.Print($"[LithiumXIV {Version}] 已{(on == 1 ? "全部开启" : "全部暂停")}。");
+                bool enableAll = val is "on" or "1";
+                SetAllEnabled(enableAll);
+                this.chatGui.Print($"[LithiumXIV {Version}] 已{(enableAll ? "全部开启" : "全部暂停")}。");
                 this.PrintStatus();
                 break;
 
@@ -883,6 +869,34 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 this.chatGui.Print(CommandUsage);
                 break;
         }
+    }
+
+    // Startup and /fopt all share the same capability checks. Keep statistics
+    // and alternate algorithms independent from this switch.
+    private void SetAllEnabled(bool enabled)
+    {
+        int on = enabled ? 1 : 0;
+        if (barrierHookActive && spinHookActive) Volatile.Write(ref *waitConfig, on);
+        if (wakeHookActive && spinHookActive)
+        {
+            Volatile.Write(ref dispatch[0], on);
+            Volatile.Write(ref dispatch[1], on);
+        }
+        if (crowd != null)
+        {
+            Volatile.Write(ref *(int*)CopyConfig, on * copyAvailable);
+            far = behind = LodActive && enabled;
+            if (gatherActive) Volatile.Write(ref *(int*)(crowd + 4), on * 2);
+            if (!enabled) ResetLod();
+        }
+        if (this.singleActive) Volatile.Write(ref *this.single,on);
+        if (this.poseActive) Volatile.Write(ref *this.pose,on);
+        if (this.wakeHookActive) this.wakeCfg->Enabled = on;
+        if (this.spinHookActive) this.spinCfg->Enabled = on;
+        if (this.notifierHookActive) this.SetNotifierEnabled(on);
+        if (this.fontHookActive) this.fontCfg->Enabled = on == 1 ? FontMapConfig.FullBucket : FontMapConfig.Disabled;
+        if (this.cbHookActive) this.cbCfg->Enabled = on;
+        if (cbCommitActive) SetFourWay(on != 0);
     }
 
     private void SetFourWay(bool enable)
