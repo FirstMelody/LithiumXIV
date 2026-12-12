@@ -2,11 +2,16 @@
 
 # LithiumXIV
 
-LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服与国际服客户端及 Dalamud API 15。已在两个区服的 `2026.11.25.0000.0000` 客户端上验证离线匹配和回归测试。
+LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服与国际服客户端及 Dalamud API 15。2.6.0 开发版整合了 [PR #1](https://github.com/FirstMelody/LithiumXIV/pull/1) 的国际服匹配与跨版本兼容性检查。
 
 ## 客户端兼容性
 
 加载时按模块搜索代码特征，允许函数、全局变量和导入表随版本移动。插件对指定的相对位移做归一化，再对整个匹配区间计算 SHA-256，检查引用目标、关联地址和运行时原始字节。找不到唯一补丁位置、关联校验失败或已有其他插件修改该区间时，跳过对应模块并记录原因。用 `/fopt status` 查看实际启用项。
+
+输入 `/fopt compat` 可查看 13 个模块的检查结果，即使没有模块安装也能使用。在线 `PASS` 表示已安装，离线 `READY` 表示通过文件检查，`SKIP` 表示已跳过，`REVIEW` 表示需要复核。旧版本地址不会作为匹配失败时的备用地址。`/fopt all on` 只能开启已安装的模块。
+
+- 所有客户端都要通过 PE 段边界和异常表检查。两条复制函数还要逐字节匹配，并验证边界及展开记录。插件安装前会核对内存中的映像头、异常表、函数和依赖，写入时再次核对完整代码窗口和原子写入范围。
+- 国服参考布局（`2026.11.25.0000.0000`）额外校验布局与原始窗口的 SHA-256。若 PE 时间戳仍为 `6B05C74F` 且参考布局校验失败，仅独立检查两条复制函数。其他构建按模块匹配，时间戳本身不能授权写入。
 
 清单的 `ApplicableVersion: any` 允许插件在更新后执行检查。指令逻辑、对象布局、调用约定或 Dalamud API 改动仍可能需要重新适配。原生补丁存在客户端崩溃风险。
 
@@ -21,7 +26,7 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 3. 输入 `/xlplugins`，在可用插件中搜索 **LithiumXIV** 并安装。进游戏后用 `/fopt status` 核对各模块。
 
-## 2.5.13 公开测试版
+## 2.6.0 开发版
 
 - **每次加载都应用 `/fopt all on`**，只启用通过客户端校验且硬件支持的模块。开关只影响本次加载。可用 `/fopt all off` 暂停，重新加载会恢复全开。
 - 默认启用工作线程唤醒限流、单路接力和短自旋。初始上限为 6 个活跃工作线程，校准成功时最多自旋 25 微秒。双路接力可选。多个线程同时尝试唤醒同一目标时，只有成功的一方增加计数。
@@ -37,6 +42,7 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 | 命令 | 用途 |
 | --- | --- |
+| `/fopt compat` | 查看各模块的兼容性、安装结果和跳过原因 |
 | `/fopt status` / `/fopt probe` | 显示模块状态或把人群与渲染计数写入日志 |
 | `/fopt bench <2..30 或 stop>` | 测量指定秒数或停止 |
 | `/fopt all on` / `off` | 启用含姿势降频和批量复制在内的优化或全部暂停。加载时默认开启 |
@@ -57,13 +63,19 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 
 ```powershell
 $game = "C:\Program Files (x86)\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game\ffxiv_dx11.exe"
+dotnet run --project .\tests\CompatibilityTest -c Release -- --check "$game"
 dotnet run --project .\tests\PatchTest -c Release -- --resolve-only "$game"
 dotnet build .\src\LithiumXIV -c Release "-p:DalamudLibPath=$env:APPDATA\XIVLauncher\addon\Hooks\dev" -o .\dist\Global
 ```
 
-在 Dalamud 开发插件位置添加 `dist\Global\LithiumXIV.dll` 并启用。建议关闭自动重载。`--resolve-only` 只读 PE 文件，输出匹配地址和跳过原因，任一组失败时返回非零退出码。它不检查游戏内的插件冲突或 CPU 能力。
+在 Dalamud 开发插件位置添加 `dist\Global\LithiumXIV.dll` 并启用。建议关闭自动重载。
+
+`--check` 使用插件的预检逻辑，只读取客户端文件，按本机 CPU 能力检查。退出码 0 表示全部通过，2 表示部分通过，3 表示全部跳过或检查失败。运行中的内存冲突需要在游戏内用 `/fopt compat` 查看。
+
+`--resolve-only` 只读 PE 文件，输出匹配地址和跳过原因，任一组失败时返回非零退出码。它不检查游戏内的插件冲突或 CPU 能力。
 
 ```powershell
+dotnet run --project .\tests\CompatibilityTest -c Release
 dotnet run --project .\tests\PatchTest -c Release
 dotnet run --project .\tests\NotifierTest -c Release
 .\scripts\package.ps1 -DalamudLibPath "C:\path\to\Dalamud"
@@ -75,7 +87,7 @@ dotnet run --project .\tests\NotifierTest -c Release
 .\scripts\fetch-dalamud.ps1 -Destination .\obj\dalamud-cn
 ```
 
-打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。独立测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 PatchTest，可额外验证依赖客户端的路径。未设置时会明确跳过这些测试。
+打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。独立测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 CompatibilityTest 和 PatchTest，可额外验证依赖客户端的路径。未设置时会明确跳过这些测试。
 
 签名维护使用 `scripts/generate-signatures.py`，依赖 Python、`iced-x86` 和 `pefile`。运行 `python scripts/generate-signatures.py <国服参考客户端路径>` 可从指定 SHA-256 的 2.5.13 参考映像重建 `ClientPatterns.cs`。普通构建和运行无需 Python 或国服客户端。更新参考映像前请复核相关指令、位移、结构偏移、跳回位置和栈展开信息，再更新生成器并运行两服回归测试。
 
@@ -84,8 +96,8 @@ dotnet run --project .\tests\NotifierTest -c Release
 推送 `main` 或提交 Pull Request 后，[GitHub Actions](https://github.com/FirstMelody/LithiumXIV/actions/workflows/build-release.yml) 会构建、测试并保存 ZIP。发布时，把版本标签推送到与 `main` 一致的提交。
 
 ```powershell
-git tag v2.5.13
-git push origin v2.5.13
+git tag v2.6.0
+git push origin v2.6.0
 ```
 
 Workflow 从标签生成插件版本，测试通过后上传 GitHub 预发布版。ZIP 的 SHA-256 校验通过后，Workflow 更新 `main` 上的第三方插件索引。

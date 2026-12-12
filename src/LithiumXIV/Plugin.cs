@@ -1,4 +1,3 @@
-using System.Reflection.PortableExecutable;
 using P = LithiumXIV.ClientPatterns;
 using System;
 using System.Collections.Generic;
@@ -14,10 +13,9 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.5.13";
-    private const string CommandUsage = "/fopt [status | ways on/off | cas on/off | drain on/off | bench <2..30|stop> | wait on/off | all on/off | lod on/off | cull on/off | gather on/legacy/off | single on/off | copy on/off/local/bind/stats | pose on/off | workers <1..16|on|off> | chain <on|dual|off> | spin <微秒|iter N|on|off> | cb <on|off|stats|clear> | notifier <on|paired|legacy|off|scan> | font <on|tail|off|clear>]";
+    private const string Version = "v2.6.0";
+    private const string CommandUsage = "/fopt [status | compat | ways on/off | cas on/off | drain on/off | bench <2..30|stop> | wait on/off | all on/off | lod on/off | cull on/off | gather on/legacy/off | single on/off | copy on/off/local/bind/stats | pose on/off | workers <1..16|on|off> | chain <on|dual|off> | spin <微秒|iter N|on|off> | cb <on|off|stats|clear> | notifier <on|paired|legacy|off|scan> | font <on|tail|off|clear>]";
 
-    private readonly ClientResolver layout = null!;
     private NotifierFilter? notifierFilter;
     private int notifierHead, notifierLock;
 
@@ -45,7 +43,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     private readonly object gate = new();
     private readonly nint gameBase;
-    private readonly nint imageSize;
+    private readonly int imageSize;
     private readonly RebuildCallbackDelegate rebuildDelegate; // keeps the unmanaged thunk alive
 
     private readonly List<PatchRecord> patches = new();
@@ -118,34 +116,12 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             return;
         }
 
-        try
-        {
-            using var file = File.OpenRead(mainModule!.FileName);
-            using var pe = new PEReader(file);
-            var header = pe.PEHeaders;
-            int peOffset = *(int*)(gameBase + 0x3C);
-            if (peOffset < 0x40 || peOffset > 0x1000 - 12 || *(uint*)(gameBase + peOffset) != 0x4550 ||
-                header.PEHeader?.SizeOfImage != imageSize || *(int*)(gameBase + peOffset + 8) != header.CoffHeader.TimeDateStamp)
-                throw new BadImageFormatException("On-disk and loaded image headers disagree");
-
-            long start = Stopwatch.GetTimestamp();
-            layout = new ClientResolver(pe, reason => log.Warning($"[LithiumXIV] {reason}"),
-                (rva, bytes) => NativeMem.VerifyBytes(gameBase + rva, bytes));
-            log.Information($"[LithiumXIV] PE {header.CoffHeader.TimeDateStamp:X8}, size=0x{imageSize:X}, matched in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
-            if (!layout.Any)
-            {
-                log.Warning("[LithiumXIV] No compatible patches found.");
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            log.Error(ex, "[LithiumXIV] Client validation failed. No patches installed.");
-            return;
-        }
-
+        long start = Stopwatch.GetTimestamp();
+        InspectClient(mainModule!.FileName);
+        log.Information($"[LithiumXIV] Matched in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms.\n{compat.Report()}");
+        if (!compat.Any || compat.LayoutResolver is not { } layout) return;
         lock (this.gate)
-            this.InstallAllPatches();
+            this.InstallAllPatches(layout);
         if (LodActive) framework.Update+=UpdateLod;
         if (this.stubPage != 0) framework.Update+=UpdateBenchmark;
     }
@@ -205,6 +181,11 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     private bool ApplyPatch(string name, nint addr, byte[] newBytes, byte[] expected)
     {
+        if (newBytes.Length != expected.Length || !compat.Authorize(name, addr - gameBase, expected, MatchesImage))
+        {
+            log.Warning($"[LithiumXIV] Preflight rejected {name} at installation.");
+            return false;
+        }
         var patch = new PatchRecord(name, addr, expected, newBytes);
         this.patches.EnsureCapacity(this.patches.Count + 1);
         if (!NativeMem.TryAtomicPatch(addr, newBytes, expected, out _))
@@ -243,7 +224,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     // Installation
     // ---------------------------------------------------------------------------------------------------------------
 
-    private void InstallAllPatches()
+    private void InstallAllPatches(ClientResolver layout)
     {
         if (this.disposed) return;
 
@@ -251,16 +232,16 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         {
             if (!this.AllocStubPage()) return;
 
-            if (layout.Workers is { } workers)
+            if (compat.Allowed("Workers") && layout.Workers is { } workers)
             {
                 InstallWakeWorkersHook(workers);
-                InstallBarrierHook(workers);
-                if (wakeHookActive && barrierHookActive) InstallWorkerSpinHook(workers);
+                if (compat.Allowed("Barrier")) InstallBarrierHook(workers);
+                if (wakeHookActive && barrierHookActive && compat.Allowed("WorkerSpin")) InstallWorkerSpinHook(workers);
                 if (wakeHookActive && !spinHookActive) wakeCfg->ChainEnabled = 0;
             }
-            if (layout.Notifier is { } notifier) InstallNotifierCompactHooks(notifier);
-            if (layout.Font is { } font) InstallFontMapHook(font);
-            if (layout.Buffers is { } buffers) InstallCbReuseHook(buffers);
+            if (compat.Allowed("Notifier") && layout.Notifier is { } notifier) InstallNotifierCompactHooks(notifier);
+            if (compat.Allowed("FontMap") && layout.Font is { } font) InstallFontMapHook(font);
+            if (compat.Allowed("CbReuse") && layout.Buffers is { } buffers) InstallCbReuseHook(buffers);
 
             var extra = new List<(string name,nint site,nint stub,byte[] expected)>();
             void Prepare(Pattern pattern, Block block, int offset, byte[] code)
@@ -283,26 +264,25 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 extra.Add((name,site,stub,block.Bytes[offset..(offset + 5)]));
             }
             ulong Address(Block block) => (ulong)(gameBase + block.Rva);
-            bool avx = System.Runtime.Intrinsics.X86.Avx.IsSupported;
-            if (layout.Single is { } job)
+            if (compat.Allowed("Single") && layout.Single is { } job)
                 Prepare(P.Single, job[P.Single], 0, StubBuilders.Single((ulong)single, Address(job[P.Single])));
-            if (avx && layout.Pose is { } bones)
+            if (compat.Allowed("Pose") && layout.Pose is { } bones)
                 Prepare(P.Pose, bones[P.Pose], 0x20, StubBuilders.Pose((ulong)pose, Address(bones[P.Pose])));
 
             crowd = (byte*)NativeMem.VirtualAlloc(0, ArenaBytes, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
             if (crowd != null)
             {
-                if (avx && layout.LocalCopy is { } local)
+                if (compat.Allowed("LocalCopy") && layout.LocalCopy is { } local)
                     Prepare(P.LocalCopy, local[P.LocalCopy], 0x19, StubBuilders.LocalCopy((ulong)CopyConfig, Address(local[P.LocalCopy])));
-                if (avx && layout.BindCopy is { } bind)
+                if (compat.Allowed("BindCopy") && layout.BindCopy is { } bind)
                     Prepare(P.BindCopy, bind[P.BindCopy], 0x18, StubBuilders.BindCopy((ulong)CopyConfig, Address(bind[P.BindCopy])));
-                if (layout.Animation is { } animation)
+                if (compat.Allowed("LOD") && layout.Animation is { } animation)
                 {
                     Prepare(P.Finish, animation[P.Finish], 0, StubBuilders.Finish((ulong)crowd, Address(animation[P.Finish])));
                     Prepare(P.Sample, animation[P.Sample], 0xB1, StubBuilders.Sample((ulong)crowd,
                         Address(animation[P.Sample]), Address(animation[P.Clock])));
                 }
-                if (layout.Gather is { } sort)
+                if (compat.Allowed("Gather") && layout.Gather is { } sort)
                     Prepare(P.Gather, sort[P.Gather], 0x98, StubBuilders.Gather((ulong)crowd, Address(sort[P.Gather])));
             }
             string? err = this.unwind!.Register();
@@ -513,7 +493,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             StubBuilders.BuildCbReuseStub((ulong)this.cbCfg, (ulong)(site + 0x48), (ulong)(site + 7)),
             GeneratedStubs.CbReuse_Unwind, site);
         this.cbHookActive = this.ApplyJmpPatch("CbReuse", site, stub, fn.Bytes[0x5A..]);
-        if (this.cbHookActive) this.InstallCbCommitHook(g);
+        if (this.cbHookActive && compat.Allowed("CbStash")) this.InstallCbCommitHook(g);
     }
 
     /// <summary>
@@ -581,9 +561,14 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private void HandleCommand(string args)
     {
         if (this.disposed) return;
+        if (args.Trim().Equals("compat", StringComparison.OrdinalIgnoreCase))
+        {
+            this.chatGui.Print(CompatibilityReport());
+            return;
+        }
         if (this.stubPage == 0)
         {
-            this.chatGui.PrintError($"[LithiumXIV {Version}] 未安装 (签名不匹配或无法分配内存)。");
+            this.chatGui.PrintError($"[LithiumXIV {Version}] 未安装，请用 /fopt compat 查看检查结果。");
             return;
         }
 

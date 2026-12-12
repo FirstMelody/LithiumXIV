@@ -69,13 +69,13 @@ internal static unsafe partial class Program
         Console.WriteLine($"PE {pe.PEHeaders.CoffHeader.TimeDateStamp:X8}: " + string.Join(" ", sites.Select(s => $"{s:X}")));
 
         // No writes to the PE. Simulate a conflict at the second notifier loop.
-        var conflict = new ClientResolver(pe, warnings.Add, (rva, _) => rva != n["Loop2"]);
-        Check("client: live mismatch isolates the group", conflict.Notifier == null && conflict.Workers != null &&
-            conflict.Animation != null && warnings.Count == 1);
+        var copy = pe.GetEntireImage().GetContent().ToArray();
+        var conflict = Compatibility.Inspect(copy, true, live: (rva, _) => rva != n["Loop2"]);
+        Check("client: live mismatch isolates the group", !conflict.Allowed("Notifier") && conflict.Allowed("Workers") &&
+            conflict.Allowed("LOD") && Compatibility.Modules.Count(m => !conflict.Allowed(m)) == 1);
 
         // The normalized hashes still match all three edits. Check that reference validation
         // independently rejects the wrong import, an invalid data target and a changed callee.
-        var copy = pe.GetEntireImage().GetContent().ToArray();
         var text = pe.PEHeaders.SectionHeaders.Single(s => s.Name == ".text");
         void ChangeTarget(Block block, int offset, int target)
         {

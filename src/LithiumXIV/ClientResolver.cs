@@ -79,12 +79,12 @@ internal sealed class ClientGroup
 internal sealed class ClientResolver
 {
     public readonly ClientGroup? Workers, Notifier, Font, Buffers, Single, Pose, LocalCopy, BindCopy, Animation, Gather;
-    public bool Any => Workers != null || Notifier != null || Font != null || Buffers != null || Single != null ||
-                       Pose != null || LocalCopy != null || BindCopy != null || Animation != null || Gather != null;
+    internal readonly Dictionary<string, string> Failures = new();
+    internal Block? SleepThunk, PoseConstant;
 
-    // Read the unmodified file for uniqueness and import names. Before publishing any addresses,
-    // compare the whole matched range (including displacements) with the running image.
-    public ClientResolver(PEReader pe, Action<string> warn, Func<int, byte[], bool>? live = null)
+    // Resolve from a single immutable snapshot. Compatibility checks all resolved
+    // blocks and dependencies against the loaded image before allowing any writes.
+    public ClientResolver(PEReader pe, Action<string>? warn = null)
     {
         var headers = pe.PEHeaders;
         var header = headers.PEHeader;
@@ -111,12 +111,6 @@ internal sealed class ClientResolver
             if (!valid) throw new InvalidDataException(reason);
         }
 
-        void CheckLive(Block block)
-        {
-            if (live != null && !live(block.Rva, block.Bytes))
-                throw new InvalidDataException($"live bytes differ at +0x{block.Rva:X}");
-        }
-
         static bool Contains(SectionHeader s, int address, int width) =>
             address >= s.VirtualAddress && address <= s.VirtualAddress + s.VirtualSize - width;
 
@@ -131,7 +125,6 @@ internal sealed class ClientResolver
                 foreach (var pattern in patterns)
                 {
                     var block = pattern.Find(code.AsSpan(), text.VirtualAddress, group.KnownTarget(pattern.Name));
-                    CheckLive(block);
                     group.Blocks.Add(pattern, block);
                     group.Bind(pattern.Name, block.Rva);
                     foreach (var op in pattern.Operands)
@@ -152,7 +145,8 @@ internal sealed class ClientResolver
             }
             catch (Exception e) when (e is InvalidDataException or OverflowException)
             {
-                warn($"{name} skipped: {e.Message}");
+                Failures[name] = e.Message;
+                warn?.Invoke($"{name} skipped: {e.Message}");
                 return null;
             }
         }
@@ -165,7 +159,7 @@ internal sealed class ClientResolver
             var thunk = new Block(sleep, code.AsSpan(sleep - text.VirtualAddress, 9).ToArray());
             Require(thunk.Bytes.AsSpan(0, 5).SequenceEqual(Convert.FromHexString("33C948FF25")), "Sleep(0) thunk");
             CheckImport("Sleep", thunk.Relative(5));
-            CheckLive(thunk);
+            SleepThunk = thunk;
         });
         Single = Resolve("Single", [P.Single]);
         Notifier = Resolve("Notifier", [P.Insert, P.Remove, P.Loop1, P.Loop2, P.Noop, P.Buffer1, P.Buffer2, P.Buffer3, P.Texture], g =>
@@ -203,7 +197,7 @@ internal sealed class ClientResolver
             int half = g["Half"];
             byte[] expected = Convert.FromHexString("0000003F0000003F0000003F0000003F");
             Require(Contains(data, half, 16) && pe.GetSectionData(half).GetContent(0, 16).AsSpan().SequenceEqual(expected), "pose constant");
-            CheckLive(new(half, expected));
+            PoseConstant = new(half, expected);
         });
         LocalCopy = Resolve("LocalCopy", [P.LocalCopy]);
         BindCopy = Resolve("BindCopy", [P.BindCopy]);
