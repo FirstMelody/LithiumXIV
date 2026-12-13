@@ -29,7 +29,7 @@ $currentText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($curr
 $decodedIndex = ConvertFrom-Json -InputObject $currentText
 $currentIndex = @($decodedIndex)
 $currentEntry = $currentIndex | Where-Object InternalName -eq 'LithiumXIV'
-if ($currentIndex.Count -ne 1 -or !$currentEntry) { throw 'Unexpected published plugin index.' }
+if (@($currentEntry).Count -ne 1 -or !$currentEntry) { throw 'Unexpected published plugin index.' }
 $currentVersion = [version]$currentEntry.AssemblyVersion
 if ($version -lt $currentVersion) { throw "The plugin index already points to newer version $currentVersion." }
 if ($version -eq $currentVersion -and
@@ -56,10 +56,15 @@ if ($version -eq $currentVersion) {
     return
 }
 
+# Preserve every other plugin on the shared feed, including SodiumXIV.
+$merged = @(foreach ($plugin in $currentIndex) {
+    if ($plugin.InternalName -eq 'LithiumXIV') { $entries[0] } else { $plugin }
+})
+$feed = (ConvertTo-Json -InputObject $merged -Depth 64) + [char]10
 $update = @{
     branch = 'main'
     message = "Update LithiumXIV plugin index for $ReleaseTag"
-    content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($indexPath))
+    content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($feed))
     sha = $currentFile.sha
 }
 $request = Join-Path $ArtifactDir 'index-update.json'
