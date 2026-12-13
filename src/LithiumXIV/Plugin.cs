@@ -13,7 +13,7 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.6.1";
+    private const string Version = "v2.6.2";
     private const string CommandUsage = """
         /fopt 查看状态，/fopt compat 查看兼容性
         /fopt all on/off 开关优化，/fopt bench <2..30|stop> 测量帧时间
@@ -784,7 +784,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         if (crowd != null)
         {
             Volatile.Write(ref *(int*)CopyConfig, on * copyAvailable);
-            far = behind = LodActive && enabled;
+            // Pose LOD stays opt-in: skipping FinishAnimation also skips the per-frame reset of the render pose,
+            // so in-place post-processing piles up on deferred frames (twitching, vanishing far characters).
+            if (!enabled) far = behind = false;
             if (gatherActive) Volatile.Write(ref *(int*)(crowd + 4), on * 2);
             if (!enabled) ResetLod();
         }

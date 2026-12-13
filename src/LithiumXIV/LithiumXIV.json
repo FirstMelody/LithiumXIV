@@ -4,8 +4,8 @@
   "InternalName": "LithiumXIV",
   "RepoUrl": "https://github.com/FirstMelody/LithiumXIV",
   "IconUrl": "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
-  "AssemblyVersion": "2.6.1.0",
-  "Description": "加载时自动开启兼容的优化，可用 /fopt all off 暂停。\n远处或视野外的玩家动作刷新频率可能降低。",
+  "AssemblyVersion": "2.6.2.0",
+  "Description": "加载时自动开启兼容的优化，可用 /fopt all off 暂停。\n远处玩家姿势降频默认关闭，可用 /fopt lod on 手动开启。",
   "Punchline": "主线程与渲染优化，支持国服和国际服",
   "ApplicableVersion": "any",
   "Tags": [

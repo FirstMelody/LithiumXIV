@@ -38,13 +38,13 @@ https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
 | `/fopt compat` | 查看各模块的兼容性、安装结果和跳过原因 |
 | `/fopt status` / `/fopt probe` | 显示模块状态或把人群与渲染计数写入日志 |
 | `/fopt bench <2..30 或 stop>` | 测量指定秒数或停止 |
-| `/fopt all on` / `off` | 启用含姿势降频和批量复制在内的优化或全部暂停。加载时默认开启 |
+| `/fopt all on` / `off` | 启用全部优化（不含姿势降频）或全部暂停。加载时默认开启 |
 | `/fopt workers <1..16 或 on/off>` | 设置活跃线程上限 |
 | `/fopt chain <on/dual/off>` | 单路、双路接力或由调用方直接唤醒 |
 | `/fopt spin <微秒或 on/off>` / `/fopt spin iter <次数>` | 配置工作线程短自旋 |
 | `/fopt wait`、`cas`、`drain`、`single` 后接 `on/off` | 首次等待短停、唤醒计数合并、重复自旋控制和单任务优化 |
 | `/fopt cb <on/off/stats/clear>` / `/fopt ways <on/off>` | 切换绘制缓冲复用、统计或四路暂存 |
-| `/fopt lod`、`cull` 后接 `on/off` | 远处或视野外玩家姿势降频 |
+| `/fopt lod`、`cull` 后接 `on/off` | 远处或视野外玩家姿势降频。2.6.2 起默认关闭：开启后远处人物骨骼会抽动，甚至隔帧消失，修好前不建议开启 |
 | `/fopt pose <on/off>` / `/fopt copy <on/off/local/bind/stats>` | 骨骼同步和姿势复制实验 |
 | `/fopt gather <on/legacy/off>` | 自适应排序、固定排序或关闭 |
 | `/fopt notifier <on/paired/legacy/off/scan>` | 切换渲染链表优化或读取节点数 |
