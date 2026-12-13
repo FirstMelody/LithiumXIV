@@ -18,10 +18,10 @@ LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服
 ## 安装
 
 1. 在游戏聊天栏输入 `/xlsettings`，打开「实验性功能」中的「自定义插件仓库」。
-2. 添加下面的地址，启用该条目并保存。
+2. 添加下面的[共享仓库](https://github.com/FirstMelody/DalamudPlugins)，启用该条目并保存。已订阅 LithiumXIV 旧源的用户可继续使用原地址，迁移时替换旧条目即可。
 
 ```text
-https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
+https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.json
 ```
 
 3. 输入 `/xlplugins`，在可用插件中搜索 **LithiumXIV** 并安装。进游戏后用 `/fopt status` 核对各模块。
