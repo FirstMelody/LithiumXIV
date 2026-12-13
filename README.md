@@ -95,4 +95,6 @@ git push origin v2.6.1
 
 Workflow 从标签生成插件版本，测试通过后上传 GitHub 预发布版。ZIP 的 SHA-256 校验通过后，Workflow 更新 `main` 上的第三方插件索引。
 
+[共享仓库](https://github.com/FirstMelody/DalamudPlugins)和 [LithiumXIV 旧源](https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json)并行维护，每半小时分别检查两个插件的发布清单。GitHub 调度和缓存可能导致短暂延迟。
+
 许可证为 [MIT](LICENSE)。
