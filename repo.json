@@ -31,7 +31,7 @@
     "Author": "FirstMelody",
     "Name": "SodiumXIV",
     "InternalName": "SodiumXIV",
-    "AssemblyVersion": "0.14.0.0",
+    "AssemblyVersion": "0.14.1.0",
     "Description": "输入 /sodium 设置超分、补帧与无边框 Flip。支持自适应目标、原始帧限制、性能浮窗及 DLSS 更新与恢复。第三方运行库需单独下载。",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/FirstMelody/SodiumXIV",
@@ -49,10 +49,10 @@
     "IconUrl": "https://raw.githubusercontent.com/FirstMelody/SodiumXIV/main/assets/icon.png",
     "Punchline": "DLSS 与 XeSS 超分、FSR FG、XeFG、DLSS FG 与 CUDA XeFG 插帧、无边框 Flip。",
     "AcceptsFeedback": false,
+    "LastUpdate": 1797269144,
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.14.1/SodiumXIV.zip",
     "IsTestingExclusive": false,
     "IsHide": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.14.0/SodiumXIV.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.14.0/SodiumXIV.zip",
-    "LastUpdate": 1797266691
+    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.14.1/SodiumXIV.zip"
   }
 ]
