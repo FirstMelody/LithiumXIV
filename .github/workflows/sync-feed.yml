@@ -2,12 +2,15 @@ name: Sync legacy Dalamud feed
 
 on:
   schedule:
-    - cron: '13,43 * * * *'
+    # The shared feed runs at :13 and :43.
+    - cron: '23,53 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - .github/workflows/sync-feed.yml
+      - scripts/sync_feed.py
+      - scripts/test_sync_feed.py
 
 permissions:
   contents: write
@@ -18,30 +21,24 @@ concurrency:
 
 jobs:
   sync:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository == 'FirstMelody/LithiumXIV'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Check out the shared validator
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: FirstMelody/DalamudPlugins
-          ref: 6877f796d3bb4d9ec5874728d83b483ed7b6e3fd
-          path: feed-tools
-          persist-credentials: false
-      - name: Check index validation
-        working-directory: feed-tools
-        run: python3 -m unittest -v
-      - name: Verify published releases
+          ref: main
+      - name: Test legacy feed synchronization
+        run: python3 -B scripts/test_sync_feed.py -v
+      - name: Mirror the shared feed and verify changed releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 feed-tools/sync.py --index repo.json
+        run: python3 scripts/sync_feed.py
       - name: Publish changed index
         run: |
           git add -- repo.json
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Sync Dalamud plugin releases"
+          git commit -m "Sync shared Dalamud plugin catalog"
           git push origin HEAD:main
