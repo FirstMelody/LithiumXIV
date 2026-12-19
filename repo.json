@@ -68,12 +68,12 @@
     ],
     "Punchline": "NavexBridge · 为 Navex 提供 vnavmesh 兼容接口",
     "Description": "NavexBridge 通过 Navex 提供 vnavmesh IPC。请先卸载原版 vnavmesh，再安装此兼容桥。输入 /navexbridge 查看状态。",
-    "AssemblyVersion": "0.2.4.0",
+    "AssemblyVersion": "0.2.5.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "CanUnloadAsync": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.4.0/NavexBridge-0.2.4.0.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.4.0/NavexBridge-0.2.4.0.zip",
-    "LastUpdate": 1797692490
+    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.5.0/NavexBridge-0.2.5.0.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.5.0/NavexBridge-0.2.5.0.zip",
+    "LastUpdate": 1797698838
   }
 ]
