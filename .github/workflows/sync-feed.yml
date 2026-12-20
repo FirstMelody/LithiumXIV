@@ -26,19 +26,35 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        # Queued runs must use the current branch, not the event's old SHA.
         with:
           ref: main
-      - name: Test legacy feed synchronization
-        run: python3 -B scripts/test_sync_feed.py -v
-      - name: Mirror the shared feed and verify changed releases
+      - name: Validate and publish repo.json
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/sync_feed.py
-      - name: Publish changed index
         run: |
-          git add -- repo.json
-          if git diff --cached --quiet; then exit 0; fi
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Sync shared Dalamud plugin catalog"
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            base=$(git rev-parse HEAD)
+            python3 -B scripts/test_sync_feed.py -v
+            python3 -B scripts/sync_feed.py
+            git add -- repo.json
+            if git diff --cached --quiet; then
+              echo "Index already current at $base"
+              exit 0
+            fi
+            git commit -m "Sync shared Dalamud plugin catalog" -- repo.json
+            if git push origin HEAD:main; then exit 0; fi
+
+            # Only retry a concurrent update. Rebuild from the new catalog
+            # so that another publisher's entries and rollback checks survive.
+            git fetch --no-tags origin main
+            if [[ $(git rev-parse FETCH_HEAD) == "$base" || $attempt == 3 ]]; then
+              echo "::error::Could not publish repo.json (attempt $attempt)"
+              exit 1
+            fi
+            git switch --detach FETCH_HEAD
+          done
