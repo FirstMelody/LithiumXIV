@@ -31,7 +31,7 @@
     "Author": "FirstMelody",
     "Name": "SodiumXIV",
     "InternalName": "SodiumXIV",
-    "AssemblyVersion": "0.17.11.0",
+    "AssemblyVersion": "0.17.12.0",
     "Description": "输入 /sodium 设置超分、补帧与无边框 Flip。支持前后台独立限帧、服务器信息栏帧率与 GPU 占用、性能浮窗及 DLSS 更新与恢复。第三方运行库需单独下载。",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/FirstMelody/SodiumXIV",
@@ -49,11 +49,11 @@
     "IconUrl": "https://raw.githubusercontent.com/FirstMelody/SodiumXIV/main/assets/icon.png",
     "Punchline": "DLSS 与 XeSS 超分、FSR FG、XeFG、DLSS FG 与 CUDA XeFG 插帧、无边框 Flip。",
     "AcceptsFeedback": false,
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.11/SodiumXIV.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.12/SodiumXIV.zip",
     "IsHide": false,
-    "LastUpdate": 1797780201,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.11/SodiumXIV.zip",
-    "IsTestingExclusive": false
+    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.12/SodiumXIV.zip",
+    "IsTestingExclusive": false,
+    "LastUpdate": 1797783888
   },
   {
     "Name": "vnavmesh",
