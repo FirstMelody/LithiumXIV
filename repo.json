@@ -31,7 +31,7 @@
     "Author": "FirstMelody",
     "Name": "SodiumXIV",
     "InternalName": "SodiumXIV",
-    "AssemblyVersion": "0.17.17.0",
+    "AssemblyVersion": "0.17.18.0",
     "Description": "输入 /sodium 设置超分、补帧与无边框 Flip。支持前后台独立限帧、服务器信息栏帧率与 GPU 占用、性能浮窗及 DLSS 更新与恢复。第三方运行库需单独下载。",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/FirstMelody/SodiumXIV",
@@ -49,9 +49,9 @@
     "IconUrl": "https://raw.githubusercontent.com/FirstMelody/SodiumXIV/main/assets/icon.png",
     "Punchline": "DLSS 与 XeSS 超分、FSR FG、XeFG、DLSS FG 与 CUDA XeFG 插帧、无边框 Flip。",
     "AcceptsFeedback": false,
-    "LastUpdate": 1797849777,
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.17/SodiumXIV.zip",
-    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.17/SodiumXIV.zip",
+    "DownloadLinkInstall": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.18/SodiumXIV.zip",
+    "LastUpdate": 1797866484,
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/SodiumXIV/releases/download/v0.17.18/SodiumXIV.zip",
     "IsTestingExclusive": false,
     "IsHide": false
   },
@@ -68,12 +68,12 @@
     ],
     "Punchline": "NavexBridge · 为 Navex 提供 vnavmesh 兼容接口",
     "Description": "NavexBridge 通过 Navex 提供 vnavmesh IPC。请先卸载原版 vnavmesh，再安装此兼容桥。输入 /navexbridge 查看状态。",
-    "AssemblyVersion": "0.2.6.0",
+    "AssemblyVersion": "0.2.8.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "CanUnloadAsync": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.6.0/NavexBridge-0.2.6.0.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.6.0/NavexBridge-0.2.6.0.zip",
-    "LastUpdate": 1797826469
+    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.8.0/NavexBridge-0.2.8.0.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.8.0/NavexBridge-0.2.8.0.zip",
+    "LastUpdate": 1797863329
   }
 ]
