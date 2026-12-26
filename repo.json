@@ -5,7 +5,7 @@
     "InternalName": "LithiumXIV",
     "RepoUrl": "https://github.com/FirstMelody/LithiumXIV",
     "IconUrl": "https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/assets/icon.png",
-    "AssemblyVersion": "2.6.5.0",
+    "AssemblyVersion": "2.6.6.0",
     "Description": "加载时自动开启兼容的优化，可用 /fopt all off 暂停。\n远处玩家姿势降频默认关闭，可用 /fopt lod on 手动开启。",
     "Punchline": "主线程与渲染优化，支持国服和国际服",
     "ApplicableVersion": "any",
@@ -21,11 +21,11 @@
     "CanUnloadAsync": false,
     "LoadPriority": 0,
     "AcceptsFeedback": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.5/LithiumXIV.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.5/LithiumXIV.zip",
+    "DownloadLinkInstall": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.6/LithiumXIV.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/LithiumXIV/releases/download/v2.6.6/LithiumXIV.zip",
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1798277502
+    "LastUpdate": 1798280860
   },
   {
     "Author": "FirstMelody",
