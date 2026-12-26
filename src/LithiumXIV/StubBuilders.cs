@@ -220,8 +220,17 @@ internal static class StubBuilders
     public static byte[] BuildNotifierRemoveExitStub(ulong cfgAddr, ulong lockAddr, ulong backAddr)
     {
         var a = new Asm64();
+        // The complete Remove signature covers both paths to +0x62. After
+        // unlinking, RCX is next and ZF is the result of testing that pointer.
+        // Only the detached-node branch arrives with RCX == 0 and ZF == 0
+        // (head != node). Read ZF first so a real tail removal stays dirty.
+        a.JccRel32(0x84, "removed");
+        a.Emit(0x48, 0x85, 0xC9);                           // test rcx,rcx
+        a.JccRel32(0x84, "leave");                          // preserve any earlier invalidation
+        a.Label("removed");
         a.MovImm64(0, cfgAddr);
         a.Emit(0xC7, 0x40, 0x04, 0x01, 0x00, 0x00, 0x00); // mov [rax+4],1 (Dirty) inside the lock
+        a.Label("leave");
         a.MovImm64(1, lockAddr);                            // reproduce lea rcx,[notifier lock]
         a.JmpAbs(backAddr);
         return a.FinalizeBytes();

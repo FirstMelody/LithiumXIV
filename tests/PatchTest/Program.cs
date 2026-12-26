@@ -389,9 +389,27 @@ internal static unsafe partial class Program
         *(nint*)(G + 0x118) = G + 0x3220;
         nint insert = PlaceStub("NotifierInsertExit", StubBuilders.BuildNotifierInsertExitStub((ulong)ncfg, (ulong)(G + 0x118)));
         nint remove = PlaceStub("NotifierRemoveExit", StubBuilders.BuildNotifierRemoveExitStub((ulong)ncfg, (ulong)ncfg, (ulong)(G + 0x3220)));
+        // Model the three possible inputs at Remove+0x62. A managed call by
+        // itself does not define ZF. CMP followed by JMP sets it explicitly.
+        PutG(0x3250, Hex("48 39 D1")); // cmp rcx,rdx
+        PutG(0x3253, NativeMem.MakeJmpRel32(G + 0x3253, remove, out _));
+        nint Remove(nint next, bool detached = false) =>
+            ((delegate* unmanaged<nint, nint, nint>)(G + 0x3250))(next, detached ? 1 : 0);
+        ncfg->ActiveLoop1Count = NODES / 2;
         ncfg->Dirty = 0;
-        nint lockArg = ((delegate* unmanaged<nint, nint>)remove)(0);
-        Check("remove exit marks dirty and restores the lock argument", ncfg->Dirty == 1 && lockArg == (nint)ncfg);
+        int cleanBuilds = rebuilds;
+        Check("detached removal restores the lock without invalidating", Remove(0, true) == (nint)ncfg && ncfg->Dirty == 0);
+        RunLoop1();
+        Remove(0, true);
+        RunLoop2();
+        Check("detached removals before both walks do not rebuild", rebuilds == cleanBuilds);
+        Check("tail or sole node invalidates", Remove(0) == (nint)ncfg && ncfg->Dirty == 1);
+        Remove(0, true);
+        Check("detached removal preserves a pending invalidation", ncfg->Dirty == 1);
+        RunLoop1(); RunLoop2();
+        Check("a real removal rebuilds once across both walks", rebuilds == cleanBuilds + 1);
+        Check("head or middle removal tests the entire next pointer",
+            Remove((nint)1 << 32) == (nint)ncfg && ncfg->Dirty == 1);
 
         // The first vfunc unlinks the next node during the walk, then goes through the native dirty marker.
         nint alternateVtable = Alloc(0x20);

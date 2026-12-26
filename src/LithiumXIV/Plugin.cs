@@ -13,7 +13,7 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.6.2";
+    private const string Version = "v2.6.5";
     private const string CommandUsage = """
         /fopt 查看状态，/fopt compat 查看兼容性
         /fopt all on/off 开关优化，/fopt bench <2..30|stop> 测量帧时间
@@ -598,7 +598,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         string val = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
 
         // No counter resets or mixed settings during a reported window.
-        if (measuring != null && sub is "ways" or "cas" or "drain" or "spin" or "workers" or "wait" or "chain" or "all" or "single" or "pose" or "copy" or "gather" or "lod" or "cull" or "font" or "cb" or "notifier")
+        if (measuring != null && sub is "ways" or "cas" or "drain" or "spin" or "workers" or "wait" or "chain" or "all" or "single" or "pose" or "copy" or "gather" or "lod" or "cull" or "font" or "cb")
         {
             EndWindow();
             log.Information("[FoptBench] cancelled: plugin configuration changed");
@@ -867,6 +867,13 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     private void SetNotifierEnabled(int enabled, bool paired = false)
     {
+        // Commands are serialized by gate. Only a mode change needs a new snapshot.
+        if (NotifierMode == (enabled == 0 ? 0 : paired ? 2 : 1)) return;
+        if (measuring != null)
+        {
+            EndWindow();
+            log.Information("[FoptBench] cancelled: notifier mode changed");
+        }
         nint lockAddr = gameBase + notifierLock;
         NativeMem.EnterCriticalSection(lockAddr);
         try
@@ -885,7 +892,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         NativeMem.EnterCriticalSection(lockAddr);
         try
         {
-            if (this.notifierCfg->Walking == 0) this.RebuildCompactArrays();
+            // A diagnostic scan must not be counted as rendering work.
+            if (measuring == null && this.notifierCfg->Walking == 0) this.RebuildCompactArrays();
             tot = this.notifierCfg->TotalListCount;
             c1 = this.notifierCfg->ActiveLoop1Count;
             c2 = this.notifierCfg->ActiveLoop2Count;
@@ -893,7 +901,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         finally { NativeMem.LeaveCriticalSection(lockAddr); }
 
         this.chatGui.Print(
-            $"[LithiumXIV {Version}] Notifier 紧凑数组过滤结果: 总节点={tot:N0}\n" +
+            $"[LithiumXIV {Version}] Notifier 紧凑数组过滤结果{(measuring != null ? "（测量中，显示上次快照）" : "")}: 总节点={tot:N0}\n" +
             $"  Loop1 (vfunc[2]): {FormatNotifierCount(c1, tot)}\n" +
             $"  Loop2 (vfunc[1]): {FormatNotifierCount(c2, tot)}");
     }

@@ -56,6 +56,7 @@ internal static unsafe partial class Program
 
         var w = layout.Workers!;
         var n = layout.Notifier!;
+        TestClientNotifierRemoval(n[P.Remove]);
         var b = layout.Buffers!;
         var a = layout.Animation!;
         var sites = new[] { w["Wake"], w["Worker"], w["Barrier"] + 0x29, n["Insert"] + 0x50, n["Remove"] + 0x62,
@@ -94,5 +95,54 @@ internal static unsafe partial class Program
         Check("client: wrong clock target", rejected.Animation == null);
         Check("client: unrelated signatures preserved", warnings.Count == 3 && rejected.Font != null && rejected.Gather != null);
         return layout;
+    }
+
+    // Exercise the client's actual branches into Remove+0x62. The copy uses
+    // private nodes and a fake lock whose leave routine returns its argument.
+    private static void TestClientNotifierRemoval(Block remove)
+    {
+        nint entry = G + 0x3300, head = G + 0x3400, mutex = G + 0x3418;
+        PutG(0x3450, [0xC3]);                         // enter
+        PutG(0x3460, Hex("48 89 C8 C3"));             // leave: mov rax,rcx; ret
+        *(nint*)(G + 0x3470) = G + 0x3450;
+        *(nint*)(G + 0x3478) = G + 0x3460;
+        var code = remove.Bytes.ToArray();
+        foreach (var operand in P.Remove.Operands)
+        {
+            nint target = operand.Name switch
+            {
+                "Lock" => mutex, "Head" => head,
+                "EnterCriticalSection" => G + 0x3470, "LeaveCriticalSection" => G + 0x3478,
+                _ => throw new InvalidDataException(operand.Name)
+            };
+            BitConverter.GetBytes(checked((int)(target - entry - operand.Offset - 4))).CopyTo(code, operand.Offset);
+        }
+        NotifierCompactConfig config = default;
+        const int exit = 0x62;
+        nint marker = PlaceStub("ClientRemoveExit", StubBuilders.BuildNotifierRemoveExitStub(
+            (ulong)&config, (ulong)mutex, (ulong)(entry + exit + 7)));
+        NativeMem.MakeJmpRel32(entry + exit, marker, out bool inRange).CopyTo(code, exit);
+        if (!inRange) throw new InvalidOperationException("remove stub out of range");
+        NativeMem.CopyToExec(entry, code);
+        var unlink = (delegate* unmanaged<nint, nint>)entry;
+        nint first = G + 0x3500, middle = G + 0x3540, last = G + 0x3580, idle = G + 0x35C0;
+        *(nint*)head = first;
+        *(nint*)(first + 16) = middle; *(nint*)(middle + 8) = first;
+        *(nint*)(middle + 16) = last; *(nint*)(last + 8) = middle;
+        Check("client: detached removal on nonempty list", unlink(idle) == mutex &&
+            config.Dirty == 0 && *(nint*)head == first);
+        Check("client: unlink middle", unlink(middle) == mutex && config.Dirty == 1 &&
+            *(nint*)(first + 16) == last && *(nint*)(last + 8) == first);
+        config.Dirty = 0;
+        Check("client: repeated removal", unlink(middle) == mutex && config.Dirty == 0);
+        Check("client: unlink tail", unlink(last) == mutex && config.Dirty == 1 && *(nint*)(first + 16) == 0);
+        config.Dirty = 0;
+        *(nint*)(first + 16) = last; *(nint*)(last + 8) = first;
+        Check("client: unlink head", unlink(first) == mutex && config.Dirty == 1 &&
+            *(nint*)head == last && *(nint*)(last + 8) == 0);
+        config.Dirty = 0;
+        Check("client: unlink only node", unlink(last) == mutex && config.Dirty == 1 && *(nint*)head == 0);
+        config.Dirty = 0;
+        Check("client: detached removal on empty list", unlink(last) == mutex && config.Dirty == 0);
     }
 }
