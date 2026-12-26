@@ -13,7 +13,7 @@ namespace LithiumXIV;
 public sealed unsafe partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/fopt";
-    private const string Version = "v2.6.5";
+    private const string Version = "v2.6.6";
     private const string CommandUsage = """
         /fopt 查看状态，/fopt compat 查看兼容性
         /fopt all on/off 开关优化，/fopt bench <2..30|stop> 测量帧时间
@@ -22,7 +22,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         线程　workers <1..16|on|off> | chain on/dual/off | spin <微秒|iter 次数|on|off>
         开关　wait、cas、drain、single、ways、lod、cull、pose 后接 on/off
         姿势　copy on/off/local/bind/stats
-        渲染　cb on/off/stats/clear | gather on/legacy/off
+        渲染　cb on/off/stats/clear | cb stash on/off | gather on/legacy/off
         资源　notifier on/paired/legacy/off/scan | font on/tail/off/clear
         """;
 
@@ -32,7 +32,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private const int MaxCompactNodes = 65536;
     private const int DefaultSpinMicros = 25;
 
-    // One leaked page near the game image: [config structs][stubs + trampolines]
+    // A resident page near the game image: [config structs][stubs + trampolines]
     private const int StubPageSize = 0x4000;
     private const int CfgWakeOff = 0x000, CfgSpinOff = 0x040, CfgNotifierOff = 0x080, CfgFontOff = 0x0E0, CfgCbOff = 0x120;
     private const int CodeStartOff = 0x200;
@@ -46,6 +46,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private delegate void RebuildCallbackDelegate();
 
     private sealed record PatchRecord(string Name, nint Addr, byte[] Orig, byte[] New);
+    private sealed record PreparedPatch(string Name, nint Site, nint Stub, byte[] Expected);
 
     private readonly ICommandManager commandManager;
     private readonly IChatGui chatGui;
@@ -59,6 +60,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     private readonly List<PatchRecord> patches = new();
 
     private nint stubPage;
+    private nint exchange16;
     private bool stubPublished;
     private bool commandRegistered;
     private int stubCursor;
@@ -132,17 +134,17 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         if (!compat.Any || compat.LayoutResolver is not { } layout) return;
         lock (this.gate)
             this.InstallAllPatches(layout);
-        if (LodActive) framework.Update+=UpdateLod;
-        if (this.stubPage != 0) framework.Update+=UpdateBenchmark;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
     // Patch helpers
     // ---------------------------------------------------------------------------------------------------------------
 
-    private bool AllocStubPage()
+    private bool AllocStubPage(string? layout = null, nint holderAddress = 0)
     {
-        this.stubPage = NativeMem.AllocNear(this.gameBase, this.gameBase + this.imageSize, StubPageSize, NativeMem.PAGE_EXECUTE_READWRITE);
+        if (layout != null) TryReuse(layout, holderAddress);
+        if (!reused)
+            this.stubPage = NativeMem.AllocNear(this.gameBase, this.gameBase + this.imageSize, StubPageSize, NativeMem.PAGE_EXECUTE_READWRITE);
         if (this.stubPage == 0)
         {
             this.log.Error("[LithiumXIV] Could not allocate a code page within +-2GiB of ffxiv_dx11.exe; plugin inactive.");
@@ -159,7 +161,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         waitConfig = (int*)(this.stubPage + 0x1C8);
         dispatch = (int*)(this.stubPage + 0x1D0); // 16 bytes, code starts at 0x200
         this.stubCursor = CodeStartOff;
-        this.unwind = new UnwindRegistrar(this.stubPage, StubPageSize, CodeEndOff);
+        this.unwind ??= new UnwindRegistrar(this.stubPage, StubPageSize, CodeEndOff);
         return true;
     }
 
@@ -169,7 +171,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         if (this.stubCursor + code.Length > CodeEndOff)
             throw new InvalidOperationException("stub page exhausted");
         nint dst = this.stubPage + this.stubCursor;
-        NativeMem.CopyToExec(dst, code);
+        if (!reused) NativeMem.CopyToExec(dst, code);
+        else if (!NativeMem.VerifyBytes(dst, code))
+            throw new InvalidOperationException("resident stub differs");
         this.stubCursor += code.Length;
         return dst;
     }
@@ -198,7 +202,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         }
         var patch = new PatchRecord(name, addr, expected, newBytes);
         this.patches.EnsureCapacity(this.patches.Count + 1);
-        if (!NativeMem.TryAtomicPatch(addr, newBytes, expected, out _))
+        if (!NativeMem.TryAtomicPatch(addr, newBytes, expected, out _, name == "Single" ? exchange16 : 0))
         {
             this.log.Warning($"[LithiumXIV] Could not install '{name}' @ +0x{(long)(addr - this.gameBase):X}: bytes changed, unaligned span, or protection error.");
             return false;
@@ -219,15 +223,42 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         return this.ApplyPatch(name, site, bytes, signature[..bytes.Length]);
     }
 
-    private void RollbackTo(int mark)
+    private bool RollbackTo(int mark)
     {
+        bool restored = true;
         for (int i = this.patches.Count - 1; i >= mark; i--)
         {
             var p = this.patches[i];
-            if (!NativeMem.TryAtomicPatch(p.Addr, p.Orig, p.New, out _) && !NativeMem.VerifyBytes(p.Addr, p.Orig))
+            if (!NativeMem.TryAtomicPatch(p.Addr, p.Orig, p.New, out _, p.Name == "Single" ? exchange16 : 0) &&
+                !NativeMem.VerifyBytes(p.Addr, p.Orig))
+            {
+                restored = false;
                 this.log.Warning($"[LithiumXIV] Could not restore '{p.Name}'. Its stub remains mapped; restart the game before reloading the plugin.");
+                continue;
+            }
             this.patches.RemoveAt(i);
         }
+        return restored;
+    }
+
+    private bool ApplyPrepared(PreparedPatch p) => ApplyJmpPatch(p.Name, p.Site, p.Stub, p.Expected);
+
+    private void InstallLodPair(PreparedPatch? finish, PreparedPatch? sample)
+    {
+        if (!compat.Allowed("LOD")) return;
+        if (finish == null || sample == null)
+        {
+            compat.Reject("LOD", $"SKIP {(finish == null ? "Finish" : "Sample")} not prepared");
+            return;
+        }
+        int mark = patches.Count;
+        if (ApplyPrepared(finish) && ApplyPrepared(sample))
+        {
+            finishActive = sampleActive = true;
+            return;
+        }
+        if (RollbackTo(mark)) compat.Reject("LOD", "SKIP paired installation failed");
+        else compat.ReportFailedRollback("LOD");
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -240,20 +271,24 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         try
         {
-            if (!this.AllocStubPage()) return;
+            string approved = compat.Report();
+            nint holder = compat.Allowed("CbStash") && layout.Buffers is { } group ? gameBase + group["Holder"] : 0;
+            if (!this.AllocStubPage(approved, holder)) return;
+            var clock = compat.Allowed("WorkerSpin") ? BeginCalibration() : default;
 
             if (compat.Allowed("Workers") && layout.Workers is { } workers)
             {
                 InstallWakeWorkersHook(workers);
                 if (compat.Allowed("Barrier")) InstallBarrierHook(workers);
                 if (wakeHookActive && barrierHookActive && compat.Allowed("WorkerSpin")) InstallWorkerSpinHook(workers);
-                if (wakeHookActive && !spinHookActive) wakeCfg->ChainEnabled = 0;
+                if (spinHookActive) wakeCfg->ChainEnabled = 1;
             }
             if (compat.Allowed("Notifier") && layout.Notifier is { } notifier) InstallNotifierCompactHooks(notifier);
             if (compat.Allowed("FontMap") && layout.Font is { } font) InstallFontMapHook(font);
             if (compat.Allowed("CbReuse") && layout.Buffers is { } buffers) InstallCbReuseHook(buffers);
 
-            var extra = new List<(string name,nint site,nint stub,byte[] expected)>();
+            var extra = new List<PreparedPatch>();
+            PreparedPatch? finish = null, sample = null;
             void Prepare(Pattern pattern, Block block, int offset, byte[] code)
             {
                 string name = pattern.Name;
@@ -271,15 +306,25 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 if (reason == null && split < code.Length)
                     reason = this.unwind.Add(stub + split, code.Length - split, NoUnwind, gameBase + block.Rva + 0x30);
                 if (reason != null) { this.log.Warning($"{name} skipped: {reason}"); return; }
-                extra.Add((name,site,stub,block.Bytes[offset..(offset + 5)]));
+                var prepared = new PreparedPatch(name, site, stub, block.Bytes[offset..(offset + 5)]);
+                if (name == "Finish") finish = prepared;
+                else if (name == "Sample") sample = prepared;
+                else extra.Add(prepared);
             }
             ulong Address(Block block) => (ulong)(gameBase + block.Rva);
             if (compat.Allowed("Single") && layout.Single is { } job)
-                Prepare(P.Single, job[P.Single], 0, StubBuilders.Single((ulong)single, Address(job[P.Single])));
+            {
+                exchange16 = PlaceCode(GeneratedStubs.Exchange16);
+                string? reason = unwind!.Add(exchange16, GeneratedStubs.Exchange16.Length, GeneratedStubs.Exchange16_Unwind, 0);
+                if (reason == null)
+                    Prepare(P.Single, job[P.Single], Compatibility.SingleOffset, StubBuilders.Single((ulong)single, Address(job[P.Single])));
+                else compat.Reject("Single", $"SKIP atomic helper: {reason}");
+            }
             if (compat.Allowed("Pose") && layout.Pose is { } bones)
                 Prepare(P.Pose, bones[P.Pose], 0x20, StubBuilders.Pose((ulong)pose, Address(bones[P.Pose])));
 
-            crowd = (byte*)NativeMem.VirtualAlloc(0, ArenaBytes, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
+            if (crowd == null)
+                crowd = (byte*)NativeMem.VirtualAlloc(0, ArenaBytes, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
             if (crowd != null)
             {
                 if (compat.Allowed("LocalCopy") && layout.LocalCopy is { } local)
@@ -293,35 +338,41 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                         Address(animation[P.Sample]), Address(animation[P.Clock])));
                 }
                 if (compat.Allowed("Gather") && layout.Gather is { } sort)
-                    Prepare(P.Gather, sort[P.Gather], 0x98, StubBuilders.Gather((ulong)crowd, Address(sort[P.Gather])));
+                    Prepare(P.Gather, sort[P.Gather], Compatibility.GatherOffset, StubBuilders.Gather((ulong)crowd, Address(sort[P.Gather])));
             }
             string? err = this.unwind!.Register();
             if (err == null)
             {
                 foreach (var item in extra)
                 {
-                    if (!this.ApplyJmpPatch(item.name,item.site,item.stub,item.expected)) continue;
-                    if (item.name == "Single") { this.singleActive = true; *this.single = 1; }
-                    else if(item.name=="Finish")finishActive=true;
-                    else if(item.name=="Sample")sampleActive=true;
-                    else if(item.name=="Gather")gatherActive=true;
-                    else if (item.name == "LocalCopy") copyAvailable |= 1;
-                    else if (item.name == "BindCopy") copyAvailable |= 2;
-                    else if (item.name == "Pose") { this.poseActive = true; *this.pose = 1; }
+                    if (!ApplyPrepared(item)) continue;
+                    if (item.Name == "Single") singleActive = true;
+                    else if (item.Name == "Gather") gatherActive = true;
+                    else if (item.Name == "LocalCopy") copyAvailable |= 1;
+                    else if (item.Name == "BindCopy") copyAvailable |= 2;
+                    else if (item.Name == "Pose") poseActive = true;
                 }
+                InstallLodPair(finish, sample);
+            }
+            // The worker hook is still disabled. Publish its time budget before enabling it.
+            if (spinHookActive)
+            {
+                tscPerMicro = CalibrateTsc(clock);
+                spinCfg->SpinTicks = (ulong)(DefaultSpinMicros * tscPerMicro);
             }
             SetAllEnabled(true);
+            if (err == null && approved == compat.Report() && Compatibility.Modules.All(m => !compat.Allowed(m) || Installed(m)))
+                RememberLayout(approved);
             this.unwindState = err ?? $"{this.unwind.Count} 段";
             if (err != null) this.log.Warning($"[LithiumXIV] Unwind table not registered: {err}");
 
             this.log.Information(
-                $"[LithiumXIV {Version}] Installed: CopyReady={copyAvailable}, LodReady={LodActive}, GatherReady={gatherActive}, Single={this.singleActive}, Pose={this.poseActive}, Workers={this.wakeHookActive}, WorkerSpin={this.spinHookActive} (TSC {this.tscPerMicro:F1}/us), Barrier={this.barrierHookActive}, NotifierCompact={this.notifierHookActive}, FontMap={this.fontHookActive}, CbReuse={this.cbHookActive}, CbStash={this.cbCommitActive}, Unwind={this.unwindState}");
+                $"[LithiumXIV {Version}] Installed: CopyReady={copyAvailable}, LodReady={LodActive}, GatherReady={gatherActive}, Single={this.singleActive}, Pose={this.poseActive}, Workers={this.wakeHookActive}, WorkerSpin={this.spinHookActive} (TSC {this.tscPerMicro:F1}/us), Barrier={this.barrierHookActive}, NotifierCompact={this.notifierHookActive}, FontMap={this.fontHookActive}, CbReuse={this.cbHookActive}, CbStash={this.cbCommitActive}, Unwind={this.unwindState}, ReusedNative={reused}");
         }
         catch (Exception ex)
         {
             this.log.Error(ex, $"[LithiumXIV {Version}] Exception during InstallAllPatches; rolling back.");
             this.UninstallPatches();
-            this.wakeHookActive = this.spinHookActive = this.barrierHookActive = this.notifierHookActive = this.fontHookActive = this.cbHookActive = false;
         }
     }
 
@@ -337,11 +388,12 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         nint tramp = this.PlaceCode(NativeMem.BuildTrampolineBytes(target, signature.AsSpan(0, 5)));
 
-        this.wakeCfg->Enabled = 1;
+        // Keep the original wake path until the relay consumer is installed.
+        this.wakeCfg->Enabled = 0;
         this.wakeCfg->MaxActiveWorkers = 6; // 6 active physical workers paired with spin-wait
         this.wakeCfg->SetEventIatAddr = (ulong)(gameBase + g["SetEvent"]);
         this.wakeCfg->OrigTrampoline = (ulong)tramp;
-        this.wakeCfg->ChainEnabled = 1;
+        this.wakeCfg->ChainEnabled = 0;
 
         nint stub = this.PlaceStub("WakeWorkers", StubBuilders.BuildWakeWorkersStub((ulong)this.wakeCfg, (ulong)this.spinCfg, (ulong)dispatch), GeneratedStubs.Wake_Unwind, 0);
         this.wakeHookActive = this.ApplyJmpPatch("WakeWorkers", target, stub, signature);
@@ -357,10 +409,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             return;
         }
 
-        this.tscPerMicro = this.CalibrateTsc();
-        this.spinCfg->Enabled = 1;
+        this.spinCfg->Enabled = 0;
         this.spinCfg->SpinIterations = 4000; // fallback when the TSC could not be calibrated
-        this.spinCfg->SpinTicks = this.tscPerMicro > 0 ? (ulong)(DefaultSpinMicros * this.tscPerMicro) : 0;
         this.spinCfg->QueueHeadAddr = (ulong)(gameBase + g["QueueHead"]);
         this.spinCfg->QueueTailAddr = (ulong)(gameBase + g["QueueTail"]);
         this.spinCfg->WaitForSingleIat = (ulong)(gameBase + g["WaitForSingleObject"]);
@@ -432,7 +482,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 !this.ApplyJmpPatch("NotifierLoop1", loop1, stub1, g[P.Loop1].Bytes) ||
                 !this.ApplyJmpPatch("NotifierLoop2", loop2, stub2, g[P.Loop2].Bytes))
             {
-                this.RollbackTo(mark);
+                if (!this.RollbackTo(mark)) compat.ReportFailedRollback("Notifier");
                 this.ReleaseNotifierArrays();
                 return;
             }
@@ -516,7 +566,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         var fn = g[P.Commit];
         if (!NativeMem.VerifyBytes(gameBase + fn.Rva, fn.Bytes)) return;
 
-        this.stashTable = NativeMem.VirtualAlloc(0, (nuint)(CbReuseConfig.StashSlots * 16), NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
+        if (this.stashTable == 0)
+            this.stashTable = NativeMem.VirtualAlloc(0, StashBytes, NativeMem.MEM_COMMIT | NativeMem.MEM_RESERVE, NativeMem.PAGE_READWRITE);
         if (this.stashTable == 0) return;
         this.cbCfg->StashTable = (ulong)this.stashTable;
         this.cbCfg->StashEnabled = 1;
@@ -527,35 +578,71 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 (ulong)(site + 0x40), (ulong)(site + 7)),
             GeneratedStubs.CbCommit_Unwind, site);
         this.cbCommitActive = this.ApplyJmpPatch("CbCommit", site, stub, fn.Bytes[0x70..]);
-        if (!this.cbCommitActive) this.cbCfg->StashEnabled = 0; // the table stays allocated: nothing was published yet, but keep it simple
+        if (!this.cbCommitActive) this.cbCfg->StashEnabled = 0; // an in-flight acquire can already see this table
     }
 
-    /// <summary>TSC ticks per microsecond, measured against Stopwatch for ~20 ms; 0 when implausible.</summary>
-    private double CalibrateTsc()
+    private readonly record struct ClockSample(nint Reader, long Before, ulong Cycles, long After);
+
+    private static ClockSample ReadClock(nint reader)
+    {
+        long before = Stopwatch.GetTimestamp();
+        ulong cycles = ((delegate* unmanaged<ulong>)reader)();
+        return new(reader, before, cycles, Stopwatch.GetTimestamp());
+    }
+
+    private ClockSample BeginCalibration()
     {
         try
         {
-            nint fn = this.PlaceCode(new byte[] { 0x0F, 0x31, 0x48, 0xC1, 0xE2, 0x20, 0x48, 0x09, 0xD0, 0xC3 }); // rdtsc; shl rdx,32; or rax,rdx; ret
-            var rdtsc = (delegate* unmanaged<ulong>)fn;
-            double best = 0;
-            for (int round = 0; round < 2; round++)
-            {
-                long s0 = Stopwatch.GetTimestamp();
-                ulong t0 = rdtsc();
-                long s1;
-                do s1 = Stopwatch.GetTimestamp(); while (s1 - s0 < Stopwatch.Frequency / 50);
-                ulong t1 = rdtsc();
-                double us = (s1 - s0) * 1e6 / Stopwatch.Frequency;
-                double perUs = (t1 - t0) / us;
-                if (perUs > 100 && perUs < 10000) best = best == 0 ? perUs : Math.Min(best, perUs);
-            }
-            return best;
+            nint fn = PlaceCode([0x0F, 0x31, 0x48, 0xC1, 0xE2, 0x20, 0x48, 0x09, 0xD0, 0xC3]); // rdtsc; shl rdx,32; or rax,rdx; ret
+            _ = ReadClock(fn); // Warm the unmanaged call before measuring its uncertainty.
+            return ReadClock(fn);
         }
         catch (Exception ex)
         {
-            this.log.Warning(ex, "[LithiumXIV] TSC calibration failed; spin falls back to pause iterations.");
-            return 0;
+            log.Warning(ex, "[LithiumXIV] TSC reader unavailable; using pause iterations.");
+            return default;
         }
+    }
+
+    private static double ClockRate(ClockSample start, ClockSample end, bool duringInstall = true)
+    {
+        long interval = end.Before - start.After;
+        long uncertainty = start.After - start.Before + (end.After - end.Before);
+        if (interval <= 0 || (duringInstall && interval < Stopwatch.Frequency * 3 / 1000) ||
+            end.Cycles <= start.Cycles ||
+            uncertainty < 0 || uncertainty * 200 > interval) return 0;
+        double us = (interval + uncertainty * 0.5) * 1e6 / Stopwatch.Frequency;
+        double rate = (end.Cycles - start.Cycles) / us;
+        return rate is > 100 and < 10000 ? rate : 0;
+    }
+
+    private double CalibrateTsc(ClockSample start)
+    {
+        if (start.Reader == 0) return 0;
+        // Use time already spent installing patches. If installation was too
+        // short or either read was preempted, take fresh isolated samples.
+        double rate = ClockRate(start, ReadClock(start.Reader));
+        if (rate > 0)
+        {
+            log.Information("[LithiumXIV] TSC measured during patch installation.");
+            return rate;
+        }
+        try
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                start = ReadClock(start.Reader);
+                Thread.Sleep(3);
+                rate = ClockRate(start, ReadClock(start.Reader), duringInstall: false);
+                if (rate > 0) return rate;
+            }
+        }
+        catch (ThreadInterruptedException ex)
+        {
+            log.Warning(ex, "[LithiumXIV] TSC calibration interrupted; using pause iterations.");
+        }
+        return 0;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -568,9 +655,42 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             this.HandleCommand(args);
     }
 
+    private bool updateSubscribed;
+
+    // Only commands and frame updates can start or end work. Both hold gate.
+    // Keep polling a pending report until the framework thread can deliver it.
+    private void RefreshUpdates()
+    {
+        bool needed = !disposed && ((LodActive && (far || behind)) || measuring != null || report != null);
+        if (needed == updateSubscribed) return;
+        if (needed) framework.Update += OnUpdate;
+        else framework.Update -= OnUpdate;
+        updateSubscribed = needed;
+    }
+
+    private void OnUpdate(IFramework _)
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            try
+            {
+                if (far || behind) UpdateLod();
+                if (measuring != null || report != null) UpdateBenchmark();
+            }
+            finally { RefreshUpdates(); }
+        }
+    }
+
     private void HandleCommand(string args)
     {
-        if (this.disposed) return;
+        if (disposed) return;
+        try { RunCommand(args); }
+        finally { RefreshUpdates(); }
+    }
+
+    private void RunCommand(string args)
+    {
         var parts = args.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         string sub = parts.Length == 0 ? "status" : parts[0].ToLowerInvariant();
         if (sub == "help")
@@ -597,12 +717,6 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
         string val = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
 
-        // No counter resets or mixed settings during a reported window.
-        if (measuring != null && sub is "ways" or "cas" or "drain" or "spin" or "workers" or "wait" or "chain" or "all" or "single" or "pose" or "copy" or "gather" or "lod" or "cull" or "font" or "cb")
-        {
-            EndWindow();
-            log.Information("[FoptBench] cancelled: plugin configuration changed");
-        }
         switch (sub)
         {
             case "ways":
@@ -633,7 +747,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 if (val == "stats") Volatile.Write(ref *(int*)(CopyConfig+4), CopyStats ^ 1);
                 else
                 {
-                    int requested = val switch { "off"=>0, "local"=>1, "bind"=>2, "on"=>3, _=>-1 };
+                    int requested = val switch { "off"=>0, "local"=>1, "bind"=>2, "on"=>copyAvailable, _=>-1 };
                     if (requested < 0) { chatGui.Print("/fopt copy on|off|local|bind|stats"); return; }
                     if ((requested & copyAvailable) != requested) { chatGui.PrintError("该复制路径未激活"); return; }
                     Volatile.Write(ref *(int*)CopyConfig, requested);
@@ -657,6 +771,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 else if(val is not ("on" or "off")){this.chatGui.Print($"/fopt {sub} on|off");return;}
                 else if(sub=="lod")far=val=="on";
                 else behind=val=="on";
+                if (sub != "gather" && val == "on")
+                    chatGui.Print("[LithiumXIV] 实验性姿势降频可能导致远处人物抽动或隔帧消失。");
                 if(!far&&!behind)ResetLod();
                 this.PrintStatus();
                 break;
@@ -672,57 +788,70 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 if (val is not ("on" or "1" or "off" or "0")) { this.chatGui.Print("用法: /fopt all <on | off>"); return; }
                 bool enableAll = val is "on" or "1";
                 SetAllEnabled(enableAll);
-                this.chatGui.Print($"[LithiumXIV {Version}] 已{(enableAll ? "全部开启" : "全部暂停")}。");
+                this.chatGui.Print($"[LithiumXIV {Version}] 已{(enableAll ? "开启已安装的优化（姿势降频保持原设置）" : "全部暂停")}。");
                 this.PrintStatus();
                 break;
 
             case "workers":
                 if (!this.wakeHookActive) { this.chatGui.PrintError("Workers Hook 未激活。"); return; }
+                int previousWorkers = wakeCfg->Enabled == 0 ? 0 : wakeCfg->MaxActiveWorkers;
                 if (val == "on") this.wakeCfg->Enabled = 1;
                 else if (val == "off") this.wakeCfg->Enabled = 0;
                 else if (int.TryParse(val, out int n) && n >= 1 && n <= 16) { this.wakeCfg->MaxActiveWorkers = n; this.wakeCfg->Enabled = 1; }
                 else { this.chatGui.Print("用法: /fopt workers <1..16 | on | off>"); return; }
-                this.wakeCfg->ChainWakes = 0;
-                this.wakeCfg->TotalCalls = 0;
-                this.wakeCfg->SetEventCalls = 0;
+                if (previousWorkers != (wakeCfg->Enabled == 0 ? 0 : wakeCfg->MaxActiveWorkers))
+                {
+                    Interlocked.Exchange(ref wakeCfg->ChainPending, 0);
+                    ResetWakeStatistics();
+                }
                 this.PrintStatus();
                 break;
 
             case "chain":
                 if (!this.wakeHookActive) { this.chatGui.PrintError("Workers Hook 未激活。"); return; }
                 if (!this.spinHookActive && (val is "on" or "dual")) { this.chatGui.PrintError("唤醒接力依赖 WorkerSpin Hook，未激活。"); return; }
+                int previousChain = wakeCfg->ChainEnabled;
                 if (val == "on") this.wakeCfg->ChainEnabled = 1;
                 else if (val == "dual") this.wakeCfg->ChainEnabled = 2;
                 else if (val == "off") this.wakeCfg->ChainEnabled = 0;
                 else { this.chatGui.Print("用法: /fopt chain <on | dual | off>"); return; }
-                this.wakeCfg->TotalCalls = 0;
-                this.wakeCfg->SetEventCalls = 0;
-                this.wakeCfg->ChainWakes = 0;
+                if (previousChain != wakeCfg->ChainEnabled)
+                {
+                    Interlocked.Exchange(ref wakeCfg->ChainPending, 0);
+                    ResetWakeStatistics();
+                }
                 this.PrintStatus();
                 break;
 
             case "spin":
                 if (!this.spinHookActive) { this.chatGui.PrintError("WorkerSpin Hook 未激活。"); return; }
                 string val2 = parts.Length > 2 ? parts[2] : "";
+                var previousSpin = (spinCfg->Enabled, spinCfg->SpinTicks, spinCfg->SpinIterations);
                 if (val == "on") this.spinCfg->Enabled = 1;
                 else if (val == "off") this.spinCfg->Enabled = 0;
                 else if (val == "iter" && int.TryParse(val2, out int it) && it >= 0 && it <= 50000)
                 {
-                    this.spinCfg->SpinTicks = 0;
-                    this.spinCfg->SpinIterations = it;
+                    // Zero pauses spinning without discarding the previous budget.
+                    if (it > 0)
+                    {
+                        this.spinCfg->SpinIterations = it;
+                        this.spinCfg->SpinTicks = 0;
+                    }
                     this.spinCfg->Enabled = it > 0 ? 1 : 0;
                 }
                 else if (int.TryParse(val, out int us) && us >= 0 && us <= 2000)
                 {
-                    if (this.tscPerMicro <= 0) { this.chatGui.PrintError("TSC 未校准，只能用 /fopt spin iter <次数>。"); return; }
-                    this.spinCfg->SpinTicks = (ulong)Math.Max(1, us * this.tscPerMicro);
+                    if (us > 0 && this.tscPerMicro <= 0) { this.chatGui.PrintError("TSC 未校准，只能用 /fopt spin iter <次数>。"); return; }
+                    if (us > 0) this.spinCfg->SpinTicks = (ulong)Math.Max(1, us * this.tscPerMicro);
                     this.spinCfg->Enabled = us > 0 ? 1 : 0;
                 }
                 else { this.chatGui.Print("用法: /fopt spin <0..2000 微秒 | iter <次数> | on | off> (默认 25 微秒)"); return; }
-                this.spinCfg->SpinSaves = 0;
-                this.spinCfg->KernelSleeps = 0;
-                this.wakeCfg->TotalCalls = 0;
-                this.wakeCfg->SetEventCalls = 0;
+                if (previousSpin != (spinCfg->Enabled, spinCfg->SpinTicks, spinCfg->SpinIterations))
+                {
+                    Interlocked.Exchange(ref spinCfg->SpinSaves, 0);
+                    Interlocked.Exchange(ref spinCfg->KernelSleeps, 0);
+                    ResetWakeStatistics();
+                }
                 this.PrintStatus();
                 break;
 
@@ -737,11 +866,14 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             case "cb":
                 if (!this.cbHookActive) { this.chatGui.PrintError("CbReuse Hook 未激活。"); return; }
                 string cbArg = parts.Length > 2 ? parts[2].ToLowerInvariant() : "";
+                var previousCb = (cbCfg->Enabled, cbCfg->Stats, cbCfg->StashEnabled);
                 if (val == "on") this.cbCfg->Enabled = 1;
                 else if (val == "off") this.cbCfg->Enabled = 0;
                 else if (val == "stats") this.cbCfg->Stats = this.cbCfg->Stats == 0 ? 1 : 0;
                 else if (val == "stash" && this.cbCommitActive && cbArg is "on" or "off") this.cbCfg->StashEnabled = cbArg == "on" ? 1 : 0;
                 else if (val != "clear") { this.chatGui.Print("用法: /fopt cb <on | off | stats(切换统计) | stash on|off | clear>"); return; }
+                if (val == "clear") CancelMeasurement("绘制缓冲统计已重置");
+                else if (previousCb == (cbCfg->Enabled, cbCfg->Stats, cbCfg->StashEnabled)) { PrintStatus(); break; }
                 this.cbCfg->SmallHits = this.cbCfg->LargeHits = this.cbCfg->Misses = this.cbCfg->NoOld = 0;
                 this.cbCfg->StashPuts = this.cbCfg->StashTakes = this.cbCfg->StashEvicts = this.cbCfg->VtableMisses = 0;
                 this.PrintStatus();
@@ -754,6 +886,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 else if (val == "off") { this.fontCfg->Enabled = FontMapConfig.Disabled; this.PrintStatus(); }
                 else if (val == "clear")
                 {
+                    CancelMeasurement("字体统计已重置");
                     this.fontCfg->Hits = 0;
                     this.fontCfg->Misses = 0;
                     this.fontCfg->ChainHits = 0;
@@ -768,6 +901,16 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
                 this.chatGui.Print("未知命令，输入 /fopt help 查看命令。");
                 break;
         }
+        // Invalid and read-only commands leave the window intact, even during warm-up.
+        if (measuring != null && measuring.Settings != ReadSettings())
+            CancelMeasurement("优化设置发生变化");
+    }
+
+    private void ResetWakeStatistics()
+    {
+        Interlocked.Exchange(ref wakeCfg->TotalCalls, 0);
+        Interlocked.Exchange(ref wakeCfg->SetEventCalls, 0);
+        Interlocked.Exchange(ref wakeCfg->ChainWakes, 0);
     }
 
     // Startup and /fopt all share the same capability checks. Keep statistics
@@ -793,6 +936,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         if (this.singleActive) Volatile.Write(ref *this.single,on);
         if (this.poseActive) Volatile.Write(ref *this.pose,on);
         if (this.wakeHookActive) this.wakeCfg->Enabled = on;
+        if (!enabled) Interlocked.Exchange(ref wakeCfg->ChainPending, 0);
         if (this.spinHookActive) this.spinCfg->Enabled = on;
         if (this.notifierHookActive) this.SetNotifierEnabled(on);
         if (this.fontHookActive) this.fontCfg->Enabled = on == 1 ? FontMapConfig.FullBucket : FontMapConfig.Disabled;
@@ -867,13 +1011,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     private void SetNotifierEnabled(int enabled, bool paired = false)
     {
-        // Commands are serialized by gate. Only a mode change needs a new snapshot.
-        if (NotifierMode == (enabled == 0 ? 0 : paired ? 2 : 1)) return;
-        if (measuring != null)
-        {
-            EndWindow();
-            log.Information("[FoptBench] cancelled: notifier mode changed");
-        }
+        // Repeating the current mode must not force a full list rebuild during a benchmark.
+        if (this.notifierCfg->Enabled == enabled && this.pairedNotifier == (enabled != 0 && paired)) return;
         nint lockAddr = gameBase + notifierLock;
         NativeMem.EnterCriticalSection(lockAddr);
         try
@@ -916,8 +1055,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         {
             if (this.disposed) return;
             this.disposed = true;
-            framework.Update-=UpdateLod;
-            framework.Update-=UpdateBenchmark;
+            RefreshUpdates();
             EndWindow();
             report = null;
             if (stubPage != 0)
@@ -951,6 +1089,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         }
         *this.single = *this.pose = 0;
         this.wakeCfg->Enabled = 0;
+        this.wakeCfg->ChainEnabled = 0;
+        Interlocked.Exchange(ref wakeCfg->ChainPending, 0);
         this.spinCfg->Enabled = 0;
         this.spinCfg->ForceExitSpin = 1;
         this.fontCfg->Enabled = 0;
@@ -975,10 +1115,17 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             this.RollbackTo(0);
         }
 
+        wakeHookActive = spinHookActive = barrierHookActive = notifierHookActive = fontHookActive = false;
+        cbHookActive = cbCommitActive = singleActive = poseActive = gatherActive = false;
+        sampleActive = finishActive = far = behind = false;
+        copyAvailable = 0;
+
         // A worker may resume from an indefinite wait in a published stub long after this instance is gone.
-        if (!this.stubPublished)
+        if (this.stubPublished) ParkForReload();
+        else
         {
             this.unwind?.Unregister();
+            if (stashTable != 0) { NativeMem.VirtualFree(stashTable, 0, NativeMem.MEM_RELEASE); stashTable = 0; }
             if(crowd!=null){NativeMem.VirtualFree((nint)crowd,0,NativeMem.MEM_RELEASE);crowd=null;}
             NativeMem.VirtualFree(this.stubPage, 0, NativeMem.MEM_RELEASE);
             this.stubPage = 0;

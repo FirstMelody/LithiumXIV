@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using P = LithiumXIV.ClientPatterns;
 
@@ -7,13 +9,18 @@ namespace LithiumXIV;
 
 // Pure preflight, shared by the plugin and the offline inspector. No process
 // access, patching, user-supplied offsets or persisted approvals in this layer.
-internal sealed class Compatibility
+internal sealed partial class Compatibility
 {
     internal delegate bool Match(int rva, ReadOnlySpan<byte> expected);
     internal sealed record Site(string Name, string Module, int Start, int Length, int Offset = 0, int Width = 5)
     {
         internal int Address => Start + Offset;
+        // Only the reviewed Single NOP may require a 16-byte atomic exchange.
+        internal bool FitsAtomicWrite => (Address & 7) + Width <= 8 ||
+            (Name == "Single" && Width == 5 && (Address & 15) + Width <= 16);
     }
+
+    internal const int SingleOffset = 0x0B, GatherOffset = 0x70;
 
     // CN 2026.11.25.0000.0000. Hash every byte outside reviewed windows,
     // excluding the timestamp, checksum and original resource payload.
@@ -22,6 +29,7 @@ internal sealed class Compatibility
     private const string Layout = "A0C6E3307FFAB2947189E8E7B7FBC66A009AD4B0C74EBA3F8A4723790C8FDB61";
     private const int MaxFileSize = 256 * 1024 * 1024;
     private const int ResourceStart = 0x2AF1000, ResourceEnd = 0x30CA200;
+    private const int TextOrigin = 0x1000, TextOffset = 0x400, TextLength = 0x2108902;
 
     private static readonly Site[] ReferenceSites =
     [
@@ -35,11 +43,11 @@ internal sealed class Compatibility
         new("FontMap","FontMap",0x6E8A60,0xC8),
         new("CbReuse","CbReuse",0x21DA50,0xBA,0x5A),
         new("CbCommit","CbStash",0x232080,0xD9,0x70),
-        new("Single","Single",0x618FA,0xD5),
+        new("Single","Single",0x618FA,0xD5,SingleOffset),
         new("Pose","Pose",0x1EFCEB0,0x1B6,0x20),
         new("Finish","LOD",0x258E40,0xBB),
         new("Sample","LOD",0x25D520,0x2CD,0xB1),
-        new("Gather","Gather",0x23BBB0,0x21B,0x98)
+        new("Gather","Gather",0x23BBB0,0x21B,GatherOffset)
     ];
 
     private static string ExpectedHash(string site) => site switch
@@ -79,6 +87,7 @@ internal sealed class Compatibility
     private readonly Dictionary<string, (Site Site, byte[] Original)> sites = new();
     private readonly Dictionary<string, string> notes = new();
     internal bool IsReferenceLayout { get; private set; }
+    internal bool IsExactReferenceCode { get; private set; }
     internal ClientResolver? LayoutResolver { get; private set; }
     internal string Image { get; private set; } = "unverified";
     internal bool Any => Modules.Any(Allowed);
@@ -96,6 +105,9 @@ internal sealed class Compatibility
             case "CbReuse": Reject("CbStash", "SKIP requires CbReuse"); break;
         }
     }
+
+    internal void ReportFailedRollback(string module) =>
+        blocked[module] = "REVIEW rollback failed, restart the game before reloading";
 
     internal static Compatibility Disabled(string reason)
     {
@@ -128,17 +140,19 @@ internal sealed class Compatibility
     internal static Compatibility Inspect(string path, bool avx, int? mappedSize = null, Match? live = null, ulong? loadedBase = null)
     {
         using var stream = File.OpenRead(path);
-        if (stream.Length is < 512 or > MaxFileSize) return Disabled("invalid file size");
-        var file = GC.AllocateUninitializedArray<byte>((int)stream.Length);
-        stream.ReadExactly(file);
-        return Inspect(file,avx,mappedSize,live,loadedBase);
+        long size = stream.Length;
+        if (size is < 512 or > MaxFileSize) return Disabled("invalid file size");
+        // Prefetch one private snapshot. The reader owns and releases the native
+        // buffer, so loading does not leave a full executable on the managed heap.
+        using var reader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage | PEStreamOptions.LeaveOpen, (int)size);
+        return Inspect(reader,avx,mappedSize,live,loadedBase);
     }
 
     // The loader stores the actual load address in the mapped OptionalHeader.ImageBase
     // whenever the image is relocated (always, under ASLR). Every other header byte must match.
-    private static bool LiveHeaders(byte[] file, PEHeaders headers, Match live, ulong? loadedBase)
+    private static bool LiveHeaders(ReadOnlySpan<byte> file, PEHeaders headers, Match live, ulong? loadedBase)
     {
-        var expected = file.AsSpan(0,headers.PEHeader!.SizeOfHeaders).ToArray();
+        var expected = file[..headers.PEHeader!.SizeOfHeaders].ToArray();
         if (loadedBase is ulong actual)
             BinaryPrimitives.WriteUInt64LittleEndian(expected.AsSpan(headers.PEHeaderStartOffset+24,8),actual);
         return live(0,expected);
@@ -147,8 +161,15 @@ internal sealed class Compatibility
     internal static Compatibility Inspect(byte[] file, bool avx, int? mappedSize = null, Match? live = null, ulong? loadedBase = null)
     {
         if (file.Length is < 512 or > MaxFileSize) return Disabled("invalid file size");
-        using var input = new MemoryStream(file, writable:false);
-        using var reader = new PEReader(input);
+        // Offline fixtures own their arrays and keep them stable during inspection.
+        using var reader = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(file));
+        return Inspect(reader,avx,mappedSize,live,loadedBase);
+    }
+
+    private static Compatibility Inspect(PEReader reader, bool avx, int? mappedSize, Match? live, ulong? loadedBase)
+    {
+        var image = reader.GetEntireImage();
+        var file = image.AsSpan();
         var headers = reader.PEHeaders;
         var pe = headers.PEHeader;
         if (pe == null || headers.CoffHeader.Machine != Machine.Amd64 || pe.Magic != PEMagic.PE32Plus ||
@@ -187,19 +208,22 @@ internal sealed class Compatibility
             return Disabled("unexpected code section");
         var section = executable[0];
         int origin = section.VirtualAddress;
-        var code = file.AsSpan(section.PointerToRawData,Math.Min(section.VirtualSize,section.SizeOfRawData));
+        var code = file.Slice(section.PointerToRawData,Math.Min(section.VirtualSize,section.SizeOfRawData));
         var dir = pe.ExceptionTableDirectory;
         var pdata = sections.FirstOrDefault(s => s.Name == ".pdata");
         if (dir.RelativeVirtualAddress != pdata.VirtualAddress || dir.Size <= 0 || dir.Size % 12 != 0 ||
             pdata.SectionCharacteristics.HasFlag(SectionCharacteristics.MemWrite) ||
             dir.Size > Math.Min(pdata.SizeOfRawData,pdata.VirtualSize)) return Disabled("exception table");
-        var table = file.AsSpan(pdata.PointerToRawData,dir.Size);
+        var table = file.Slice(pdata.PointerToRawData,dir.Size);
         if (live != null && !live(dir.RelativeVirtualAddress,table)) return Disabled("exception table changed");
 
-        var layout = new ClientResolver(reader);
-        var plan = new Compatibility { LayoutResolver = layout };
-        bool verified = SameLayout(file,headers);
-        plan.IsReferenceLayout = verified;
+        // Layout alone excludes the patch windows. A duplicate signature could
+        // hide in any one of them. Require every excluded byte as well before
+        // reusing the reference image's unique hits. All other images get a full scan.
+        bool verified = SameLayout(file, headers);
+        bool exact = verified && SameCode(section, code);
+        var layout = new ClientResolver(reader, exactReference:exact);
+        var plan = new Compatibility { LayoutResolver = layout, IsReferenceLayout = verified, IsExactReferenceCode = exact };
         // A stamp can only restrict a match. Never use it to authorize a site.
         bool changedReference = !verified && headers.CoffHeader.TimeDateStamp == ReferenceStamp;
         string mode = verified ? "verified CN layout" : changedReference ? "CN layout mismatch" : "per-module signatures";
@@ -228,8 +252,8 @@ internal sealed class Compatibility
                 var site = reference with { Start = block.Rva, Length = block.Bytes.Length, Offset = offset };
                 if (verified)
                 {
-                    var bytes = file.AsSpan(section.PointerToRawData + reference.Start - origin,reference.Length);
-                    if (site.Address != reference.Address || Convert.ToHexString(SHA256.HashData(bytes)) != ExpectedHash(name))
+                    var bytes = image.AsSpan().Slice(section.PointerToRawData + reference.Start - origin,reference.Length);
+                    if (site.Address != reference.Address || !HasHash(bytes, ExpectedHash(name)))
                         plan.Reject(reference.Module, $"REVIEW {name} code changed");
                     else plan.Check(reference,bytes,live);
                 }
@@ -266,7 +290,7 @@ internal sealed class Compatibility
         foreach (var spec in Leaves)
         {
             if (!avx) { plan.Reject(spec.Name,"SKIP AVX unavailable"); continue; }
-            var result = Locate(spec,code,origin,table);
+            var result = Locate(spec,code,origin,table,exact);
             if (result.Site is not { } site) { plan.Reject(spec.Name,result.Error!); continue; }
             var resolved = spec.Name == "LocalCopy" ? layout.LocalCopy : layout.BindCopy;
             if (resolved == null || resolved[spec.Name] != site.Start)
@@ -280,53 +304,79 @@ internal sealed class Compatibility
         return plan;
     }
 
-    private static bool SameLayout(byte[] file, PEHeaders headers)
+    private static bool HasHash(ReadOnlySpan<byte> bytes, string expected)
     {
-        if (file.Length != 51916032 || headers.CoffHeaderStartOffset != 0x19C ||
-            headers.PEHeaderStartOffset != 0x1B0) return false;
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        if (Convert.FromHexString(expected, digest, out _, out int size) != OperationStatus.Done || size != digest.Length)
+            return false;
+        SHA256.HashData(bytes, hash);
+        return hash.SequenceEqual(digest);
+    }
+
+    private static bool SameCode(SectionHeader section, ReadOnlySpan<byte> code)
+    {
+        if (section.VirtualAddress != TextOrigin || section.PointerToRawData != TextOffset || code.Length != TextLength)
+            return false;
+        foreach (var s in ReferenceSites)
+            if (!HasHash(code.Slice(s.Start - TextOrigin, s.Length), ExpectedHash(s.Name))) return false;
+        foreach (var leaf in Leaves)
+            if (!HasHash(code.Slice(leaf.Original - TextOrigin, leaf.Length), leaf.Hash)) return false;
+        return true;
+    }
+
+    private static bool SameLayout(ReadOnlySpan<byte> file, PEHeaders headers)
+    {
+        if (file.Length != 51916032 || headers.CoffHeaderStartOffset != 0x19C || headers.PEHeaderStartOffset != 0x1B0)
+            return false;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         int stamp = headers.CoffHeaderStartOffset + 4, checksum = headers.PEHeaderStartOffset + 64;
-        hash.AppendData(file.AsSpan(0,stamp));
-        hash.AppendData(file.AsSpan(stamp+4,checksum-stamp-4));
+        hash.AppendData(file[..stamp]);
+        hash.AppendData(file[(stamp+4)..checksum]);
         int cursor = checksum+4;
         var windows = ReferenceSites.Select(s => (Start:s.Start, Length:s.Length))
             .Concat(Leaves.Select(s => (Start:s.Original, Length:s.Length)));
         foreach (var window in windows.OrderBy(s => s.Start))
         {
             // Fixed file offsets, never derived from an untrusted section table.
-            int begin = window.Start-0x1000+0x400;
+            int begin = window.Start-TextOrigin+TextOffset;
             if (begin < cursor || begin > ResourceStart-window.Length) return false;
-            hash.AppendData(file.AsSpan(cursor,begin-cursor));
+            hash.AppendData(file[cursor..begin]);
             cursor = begin+window.Length;
         }
-        hash.AppendData(file.AsSpan(cursor,ResourceStart-cursor));
-        hash.AppendData(file.AsSpan(ResourceEnd));
+        hash.AppendData(file[cursor..ResourceStart]);
+        hash.AppendData(file[ResourceEnd..]);
         return Convert.ToHexString(hash.GetHashAndReset()) == Layout;
     }
 
     private void Check(Site s, ReadOnlySpan<byte> bytes, Match? live)
     {
-        if (s.Offset < 0 || s.Offset+s.Width > bytes.Length || (s.Address & 7)+s.Width > 8)
+        if (s.Offset < 0 || s.Offset+s.Width > bytes.Length || !s.FitsAtomicWrite)
             Reject(s.Module,"SKIP invalid atomic span");
         else if (live != null && !live(s.Start,bytes))
             Reject(s.Module,"SKIP live code conflict");
         else sites.Add(s.Name,(s,bytes.ToArray()));
     }
 
-    internal static (Site? Site,string? Error) Locate(Leaf spec, ReadOnlySpan<byte> code, int origin, ReadOnlySpan<byte> table)
+    internal static (Site? Site,string? Error) Locate(Leaf spec, ReadOnlySpan<byte> code, int origin, ReadOnlySpan<byte> table) =>
+        Locate(spec, code, origin, table, false);
+
+    private static (Site? Site,string? Error) Locate(Leaf spec, ReadOnlySpan<byte> code, int origin, ReadOnlySpan<byte> table, bool exact)
     {
         var prefix = Convert.FromHexString(spec.Prefix);
-        var digest = Convert.FromHexString(spec.Hash);
         int found = -1, candidates = 0;
-        for (int pos = 0; pos <= code.Length-spec.Length;)
+        // On an identical image the original prefix is unique. Keep the same
+        // prefix, full function, alignment, sentinel and unwind checks.
+        int last = exact ? spec.Original - origin : code.Length - spec.Length;
+        for (int pos = exact ? last : 0; pos <= last;)
         {
-            int index = code[pos..].IndexOf(prefix);
+            int index = code[pos..(last + spec.Length)].IndexOf(prefix);
             if (index < 0) break;
             int start = pos + index;
-            if (start > code.Length-spec.Length) break;
+            if (start > last) break;
             pos = start+1;
             if (++candidates > 64) return (null,"SKIP excessive candidates");
-            if (!SHA256.HashData(code.Slice(start,spec.Length)).AsSpan().SequenceEqual(digest)) continue;
+            if (!HasHash(code.Slice(start,spec.Length), spec.Hash)) continue;
             if (found >= 0) return (null,"SKIP ambiguous function");
             found = start;
         }

@@ -201,19 +201,26 @@ internal static unsafe class NativeMem
     }
 
     /// <summary>
-    /// Replaces <paramref name="newBytes"/> at <paramref name="target"/> with ONE atomic 8-byte compare-exchange.
-    /// The patched span must lie inside a single naturally-aligned qword. Callers must ensure that the replaced
-    /// bytes have a single entry and that in-flight code resumes at an unchanged instruction boundary.
+    /// One aligned compare-exchange. A five-byte redirect crossing a qword
+    /// requires explicit opt-in with the registered Exchange16 helper.
+    /// Callers must ensure no other instruction starts inside the write span.
     /// </summary>
-    public static bool TryAtomicPatch(nint target, byte[] newBytes, byte[]? expectCurrent, out byte[] oldBytes)
+    public static bool TryAtomicPatch(nint target, byte[] newBytes, byte[]? expectCurrent, out byte[] oldBytes,
+        nint exchange16 = 0)
     {
         oldBytes = Array.Empty<byte>();
         int len = newBytes.Length;
         nint aligned = (nint)((long)target & ~7L);
         int off = (int)((long)target - (long)aligned);
-        if (len == 0 || off + len > 8) return false;
+        if (len == 0) return false;
 
         if (expectCurrent != null && expectCurrent.Length != len) return false;
+        if (off + len > 8)
+        {
+            if (len != 5 || exchange16 == 0 || expectCurrent == null || (target & 15) + len > 16)
+                return false;
+            return TryWideRedirect(target, newBytes, expectCurrent, exchange16, out oldBytes);
+        }
         var cur = new byte[len];
 
         if (!VirtualProtect(aligned, 8, PAGE_EXECUTE_READWRITE, out uint oldProt))
@@ -241,6 +248,36 @@ internal static unsafe class NativeMem
         finally
         {
             VirtualProtect(aligned, 8, oldProt, out _);
+        }
+    }
+
+    private static bool TryWideRedirect(nint target, byte[] bytes, byte[] expected, nint exchange16,
+        out byte[] oldBytes)
+    {
+        oldBytes = Array.Empty<byte>();
+        nint aligned = target & ~(nint)15;
+        int offset = (int)(target - aligned);
+        byte* before = stackalloc byte[16];
+        byte* after = stackalloc byte[16];
+        var original = new byte[bytes.Length];
+        if (!VirtualProtect(aligned, 16, PAGE_EXECUTE_READWRITE, out uint oldProt)) return false;
+        try
+        {
+            // A conflict anywhere in the aligned span aborts this attempt.
+            new ReadOnlySpan<byte>((void*)aligned, 16).CopyTo(new Span<byte>(before, 16));
+            new ReadOnlySpan<byte>(before + offset, bytes.Length).CopyTo(original);
+            if (!original.AsSpan().SequenceEqual(expected)) return false;
+            new ReadOnlySpan<byte>(before, 16).CopyTo(new Span<byte>(after, 16));
+            bytes.CopyTo(new Span<byte>(after + offset, bytes.Length));
+            var exchange = (delegate* unmanaged<nint, byte*, byte*, int>)exchange16;
+            if (exchange(aligned, before, after) == 0) return false;
+            oldBytes = original;
+            FlushInstructionCache(GetCurrentProcess(), target, (nuint)bytes.Length);
+            return true;
+        }
+        finally
+        {
+            VirtualProtect(aligned, 16, oldProt, out _);
         }
     }
 

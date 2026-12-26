@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Put(copy,Hex("48 B8").Concat(BitConverter.GetBytes((long)GetProcAddress(GetModuleHandleW("ntdll.dll"),"memcpy"))).Concat(Hex("FF E0")).ToArray());
         if(*(long*)(m+copy+2)==0)throw new Exception("memcpy");
         Put(0x1000,StubBuilders.Gather((ulong)cfg,(ulong)(m+sort)));
-        Install(sort+0x98,0x1000);
+        Install(sort+Compatibility.GatherOffset,0x1000);
         var gather=(delegate* unmanaged<nint,int*,int,nint,nint>)(m+sort);
         var rng=new Random(254);
         nint ctx=m+0x5000,src=m+0x1000000,dst=m+0x1200000;
@@ -76,6 +76,7 @@ internal static unsafe partial class Program
         }
         Check("254 nonempty accelerated batches",*(long*)(cfg+24)>0 && *(long*)(cfg+32)>0);
         Test258(gather,ctx,src,dst,cfg);
+        TestSmallGather(gather,ctx,src,dst,cfg);
         // Simulate the two original call sites. The animation clock increments an independent counter.
         Put(0x2078e0,Hex("FF 01 C3"));
         Put(0x25d5d6,Hex("B8 01 00 00 00 EB 00 48 81 C4 B0 00 00 00 41 5C C3"));

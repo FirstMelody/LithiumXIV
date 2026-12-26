@@ -29,7 +29,7 @@ u_alloc_48:
     xor r14d, r14d                       # event of the first sleeper; signalled after the loop
     mov qword ptr [rsp+0x20], r14        # second event, outside SetEvent's shadow space
     mov eax, dword ptr [r12+0x28]
-    mov dword ptr [rsp+0x28], eax        # consistent choice throughout this dispatch
+    mov qword ptr [rsp+0x28], rax        # mode, then zero the local relay demand at +2C
     mov rdi, rcx
     inc qword ptr [r12+0x10]
     mov esi, dword ptr [rdi+0x10]
@@ -78,7 +78,7 @@ observed:
     cmp qword ptr [rsp+0x20], 0
     je bump                              # dual: reserve a second sleeper before starting either
 hand_off:
-    lock inc dword ptr [r12+0x2C]        # hand this one to the woken worker
+    inc dword ptr [rsp+0x2C]             # no worker ticket has been reserved yet
     inc ebp
     jmp next
 bump:
@@ -111,6 +111,18 @@ next:
 done:
     test r14, r14
     jz leave
+    # Concurrent batches can target the same sleeping workers. Publish the
+    # larger outstanding demand once, before releasing either direct wake.
+    mov ecx, dword ptr [rsp+0x2C]
+    test ecx, ecx
+    jz signal_first
+    mov eax, dword ptr [r12+0x2C]
+publish:
+    cmp eax, ecx
+    jae signal_first
+    lock cmpxchg dword ptr [r12+0x2C], ecx
+    jne publish
+signal_first:
     mov rcx, r14
     mov rax, qword ptr [r12+8]
     call qword ptr [rax]

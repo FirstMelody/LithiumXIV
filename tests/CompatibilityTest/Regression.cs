@@ -13,6 +13,38 @@ internal static class Regression
         passed++;
     }
 
+    private static void TestScanner(byte[] body)
+    {
+        var pattern = new Pattern("fixture", body.Length, 9, Convert.ToHexString(body[9..25]),
+            Convert.ToHexString(SHA256.HashData(body)));
+        var other = new Pattern("absent", 2, 0, "FFFF", Convert.ToHexString(SHA256.HashData(new byte[] {255,255})));
+        bool Reject(Action action, string message)
+        {
+            try { action(); return false; }
+            catch (InvalidDataException e) { return e.Message.Contains(message); }
+        }
+        const int origin = 0x1000;
+        foreach (int start in new[] { 0, Pattern.Chunk - 16, Pattern.Chunk - 1, Pattern.Chunk, Pattern.Chunk + 1 })
+        {
+            byte[] text = new byte[start + body.Length];
+            body.CopyTo(text, start);
+            var scan = new Pattern.Scanner(text, origin, pattern, other);
+            Check($"chunk start {start}, exact end", scan.Find(pattern).Rva == origin + start);
+            Check($"chunk missing {start}", Reject(() => scan.Find(other), "mismatch"));
+        }
+        byte[] twins = new byte[Pattern.Chunk * 2 + body.Length];
+        body.CopyTo(twins, Pattern.Chunk - 16);
+        body.CopyTo(twins, Pattern.Chunk * 2);
+        var both = new Pattern.Scanner(twins, origin, pattern);
+        Check("duplicates across chunks", Reject(() => both.Find(pattern), "ambiguous"));
+        Check("called helper still uses exact target", both.Find(pattern, origin + Pattern.Chunk * 2).Rva == origin + Pattern.Chunk * 2);
+        Check("invalid target despite cached matches", Reject(() => both.Find(pattern, origin), "mismatch"));
+        Check("truncated final chunk", Reject(() => new Pattern.Scanner(body[..^1], origin, pattern).Find(pattern), "mismatch"));
+        byte[] repeated = [1, 1, 1, 1];
+        var overlap = new Pattern("overlap", 3, 0, "0101", Convert.ToHexString(SHA256.HashData(repeated[..3])));
+        Check("overlapping anchors", Reject(() => new Pattern.Scanner(repeated, origin, overlap).Find(overlap), "ambiguous"));
+    }
+
     public static int Run(string? path)
     {
         // Synthetic fixtures do not contain client code.
@@ -42,19 +74,27 @@ internal static class Regression
         text.AsSpan().Fill(0xCC);
         body.CopyTo(text,17);
         Check("misalignment",Compatibility.Locate(leaf,text,0x1000,[]).Site==null);
+        var crowded = new byte[65 * body.Length];
+        for (int i = 0; i < 65; i++) body.AsSpan(0,8).CopyTo(crowded.AsSpan(i * body.Length));
+        Check("leaf candidate limit",Compatibility.Locate(leaf,crowded,0x1000,[]).Error=="SKIP excessive candidates");
+        TestScanner(body);
         var blocked = Compatibility.Disabled("test");
         Check("empty plan", !blocked.Any && Compatibility.Modules.All(m=>!blocked.Allowed(m)));
         Check("unlisted site",!blocked.Authorize("unknown",0,[],(_,_)=>throw new Exception()));
         Check("disabled report",blocked.Report().Contains("SKIP test"));
+        Check("only Single may cross a qword",
+            new Compatibility.Site("Single","Single",0x1005,11).FitsAtomicWrite &&
+            !new Compatibility.Site("Gather","Gather",0x1005,11).FitsAtomicWrite &&
+            !new Compatibility.Site("Single","Single",0x100D,11).FitsAtomicWrite);
         try { Check("invalid image",!Compatibility.Inspect(new byte[1024],true).Any); }
         catch (BadImageFormatException) { Check("invalid PE rejected",true); }
         if (string.IsNullOrWhiteSpace(path)) Console.WriteLine("[SKIP] Set FOPT_GAME_EXE for baseline image tests.");
-        else Client(File.ReadAllBytes(path));
+        else Client(path,File.ReadAllBytes(path));
         Console.WriteLine($"PASS {passed} compatibility tests");
         return 0;
     }
 
-    private static void Client(byte[] file)
+    private static void Client(string path, byte[] file)
     {
         var pe = new PEHeaders(new MemoryStream(file,false));
         int Offset(int rva)
@@ -76,6 +116,11 @@ internal static class Regression
         Compatibility Plan(int conflict = -1, ulong loadedBase = LoadedBase) => Compatibility.Inspect(file,true,pe.PEHeader!.SizeOfImage,
             (rva,bytes) => conflict != rva && Live(rva,bytes),loadedBase);
         var baseline = Plan();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var disk = Compatibility.Inspect(path,true);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check("private file snapshot has the same report",disk.Report()==baseline.Report());
+        Check("no managed file or text copy",allocated < file.Length / 8);
         Check("reviewed client",Compatibility.Modules.Length==13 && Compatibility.Modules.All(baseline.Allowed));
         // Mirror the installer's offsets independently of the CN reference ranges.
         var layout = baseline.LayoutResolver!;
@@ -88,13 +133,16 @@ internal static class Regression
             ("WakeWorkers",w["Wake"],5),("IdleBarrierSleep0",w["Barrier"]+0x29,4),("WorkerSpin",w["Worker"],5),
             ("NotifierInsertExit",n["Insert"]+0x50,5),("NotifierRemoveExit",n["Remove"]+0x62,5),
             ("NotifierLoop1",n["Loop1"],5),("NotifierLoop2",n["Loop2"],5),("FontMap",layout.Font!["Font"],5),
-            ("CbReuse",b["Acquire"]+0x5A,5),("CbCommit",b["Commit"]+0x70,5),("Single",layout.Single!["Single"],5),
+            ("CbReuse",b["Acquire"]+0x5A,5),("CbCommit",b["Commit"]+0x70,5),("Single",layout.Single!["Single"]+0x0B,5),
             ("Pose",layout.Pose!["Pose"]+0x20,5),("Finish",a["Finish"],5),("Sample",a["Sample"]+0xB1,5),
-            ("Gather",layout.Gather!["Gather"]+0x98,5),("LocalCopy",layout.LocalCopy!["LocalCopy"]+0x19,5),
+            ("Gather",layout.Gather!["Gather"]+Compatibility.GatherOffset,5),("LocalCopy",layout.LocalCopy!["LocalCopy"]+0x19,5),
             ("BindCopy",layout.BindCopy!["BindCopy"]+0x18,5)
         ];
         foreach (var (name,address,width) in writes)
+        {
             Check("site "+name,baseline.Authorize(name,address,file.AsSpan(Offset(address),width),Live));
+            Check("site after file snapshot released "+name,disk.Authorize(name,address,file.AsSpan(Offset(address),width),Live));
+        }
         Check("header conflict",!Plan(0).Any);
         Check("loaded ImageBase must match the actual base",!Plan(loadedBase:LoadedBase+0x10000).Any);
         Check("unrelocated header without a base is rejected",!Compatibility.Inspect(file,true,pe.PEHeader!.SizeOfImage,Live).Any);
@@ -123,8 +171,27 @@ internal static class Regression
         Check("gather helper conflict",!Plan(layout.Gather["Merge"]).Allowed("Gather"));
         if (!baseline.IsReferenceLayout)
         {
+            Check("non-reference uses unrestricted search",!baseline.IsExactReferenceCode && !disk.IsExactReferenceCode);
             Console.WriteLine("[SKIP] CN-specific mutation tests require the reference image.");
             return;
+        }
+        Check("complete CN image uses reference index",baseline.IsExactReferenceCode && disk.IsExactReferenceCode);
+        var section = pe.SectionHeaders.Single(x=>x.Name==".text");
+        var code = file.AsSpan(section.PointerToRawData,Math.Min(section.VirtualSize,section.SizeOfRawData));
+        foreach (var (pattern,rva) in ClientResolver.ReferenceSearches)
+        {
+            // Find without a call target must scan every possible start and reject duplicates.
+            var unique = pattern.Find(code,section.VirtualAddress);
+            Check("unrestricted unique match "+pattern.Name,unique.Rva==rva);
+        }
+        var dir = pe.PEHeader.ExceptionTableDirectory;
+        foreach (var leaf in Compatibility.Leaves)
+        {
+            var prefix = Convert.FromHexString(leaf.Prefix);
+            var result = Compatibility.Locate(leaf,code,section.VirtualAddress,file.AsSpan(Offset(dir.RelativeVirtualAddress),dir.Size));
+            int at = code.IndexOf(prefix);
+            Check("unrestricted unique leaf "+leaf.Name,result.Site?.Start==leaf.Original &&
+                at==leaf.Original-section.VirtualAddress && code[(at+1)..].IndexOf(prefix)<0);
         }
         var wake = file.AsSpan(Offset(0x610B0),5).ToArray();
         Check("verified write",baseline.Authorize("WakeWorkers",0x610B0,wake,Live));
@@ -138,12 +205,13 @@ internal static class Regression
         file[pe.PEHeaderStartOffset+64] ^= 1;
         file[pe.SectionHeaders.Single(x=>x.Name==".rsrc").PointerToRawData+123] ^= 1;
         var metadata = Plan();
-        Check("timestamp, checksum and resource changes",Compatibility.Modules.All(metadata.Allowed));
+        Check("timestamp, checksum and resource changes",metadata.IsExactReferenceCode && Compatibility.Modules.All(metadata.Allowed));
         file[pe.CoffHeaderStartOffset+4] ^= 1;
         file[pe.PEHeaderStartOffset+64] ^= 1;
         file[pe.SectionHeaders.Single(x=>x.Name==".rsrc").PointerToRawData+123] ^= 1;
         file[Offset(0x21DA50)+70] ^= 1;
         var changedCb = Plan();
+        Check("excluded site change requires full scan",changedCb.IsReferenceLayout && !changedCb.IsExactReferenceCode);
         Check("disk change isolated to reuse and stash",Compatibility.Modules.Where(x=>!changedCb.Allowed(x)).SequenceEqual(["CbReuse","CbStash"]));
         Check("changed code needs review",changedCb.Reason("CbReuse")!.StartsWith("REVIEW"));
         file[Offset(0x21DA50)+70] ^= 1;
@@ -151,6 +219,54 @@ internal static class Regression
         var changedFont = Plan();
         Check("font change isolated",Compatibility.Modules.Where(x=>!changedFont.Allowed(x)).SequenceEqual(["FontMap"]));
         file[Offset(0x6E8A60)+80] ^= 1;
+
+        // Even a mutation during a preceding live callback must fail the site's
+        // independent byte check. Production file snapshots are private.
+        bool edited = false;
+        var during = Compatibility.Inspect(file,true,pe.PEHeader.SizeOfImage,(rva,bytes) =>
+        {
+            if (rva == w["Wake"] && !edited)
+            {
+                file[Offset(0x6E8A60)+80] ^= 1;
+                edited = true;
+            }
+            return Live(rva,bytes);
+        },LoadedBase);
+        if (edited) file[Offset(0x6E8A60)+80] ^= 1;
+        Check("site hash rechecked after resolution",edited && during.IsExactReferenceCode &&
+            during.Reason("FontMap")?.Contains("code changed")==true && during.Allowed("Workers"));
+
+        // Reproduce a duplicate inside the unhashed tail of another site's
+        // reference window. Layout alone still passes in both cases.
+        int tail = Offset(0x60200) + 0x80;
+        var originalTail = file.AsSpan(tail,0xC8).ToArray();
+        file.AsSpan(Offset(0x6E8A60),0xC8).CopyTo(file.AsSpan(tail));
+        var hiddenSite = Plan();
+        Check("duplicate in excluded code window",hiddenSite.IsReferenceLayout && !hiddenSite.IsExactReferenceCode &&
+            hiddenSite.Reason("FontMap")?.Contains("ambiguous")==true && hiddenSite.Allowed("Workers"));
+        originalTail.CopyTo(file,tail);
+        var copy = Compatibility.Leaves[0];
+        file.AsSpan(Offset(copy.Original),copy.Length).CopyTo(file.AsSpan(tail));
+        var hiddenLeaf = Plan();
+        Check("duplicate leaf in excluded code window",hiddenLeaf.IsReferenceLayout && !hiddenLeaf.IsExactReferenceCode &&
+            hiddenLeaf.Reason(copy.Name)?.Contains("ambiguous")==true && hiddenLeaf.Allowed("BindCopy"));
+        originalTail.CopyTo(file,tail);
+
+        // Changing only a normalized displacement must also disable the index.
+        file[Offset(w["Wake"])+0x50] ^= 1;
+        var importChange = Plan();
+        Check("changed normalized rel32",importChange.IsReferenceLayout && !importChange.IsExactReferenceCode &&
+            !importChange.Allowed("Workers") && importChange.Allowed("FontMap"));
+        file[Offset(w["Wake"])+0x50] ^= 1;
+        int sectionSize = pe.PEHeaderStartOffset + pe.CoffHeader.SizeOfOptionalHeader +
+            40 * pe.SectionHeaders.IndexOf(section) + 8;
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(sectionSize),section.VirtualSize-1);
+        var shorter = Plan();
+        Check("changed text bounds invalidate index",!shorter.IsReferenceLayout && !shorter.IsExactReferenceCode &&
+            !shorter.Allowed("Workers") && shorter.Allowed("LocalCopy"));
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(sectionSize),section.VirtualSize);
+        Check("reference restored",Plan().IsExactReferenceCode);
+
         // A different build may relocate a complete, position-independent block.
         // Work on the in-memory snapshot only. Restore every byte afterwards.
         const int font = 0x6E8A60, destination = font + 0x400, size = 0xC8;

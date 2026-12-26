@@ -28,11 +28,11 @@ internal static unsafe partial class Program
         {
             var none = Array.Empty<(byte, byte, byte)>();
             int split = GeneratedStubs.Pose_Split;
-            string? error = reg.Add(m + 0x3000, GeneratedStubs.Single.Length, none, image + layout.Single!["Single"])
+            string? error = reg.Add(m + 0x3000, GeneratedStubs.Single.Length, none, image + layout.Single!["Single"] + 0x0B)
                 ?? reg.Add(m + 0x8000, split, none, image + layout.Pose!["Pose"] + 0x20)
                 ?? reg.Add(m + 0x8000 + split, GeneratedStubs.Pose.Length - split, none, image + layout.Pose!["Pose"] + 0x30)
                 ?? reg.Add(m+0x5000,GeneratedStubs.Sample.Length,none,image + layout.Animation!["Sample"] + 0xB1)
-                ?? reg.Add(m+0x5200,GeneratedStubs.Gather.Length,none,image + layout.Gather!["Gather"] + 0x98)
+                ?? reg.Add(m+0x5200,GeneratedStubs.Gather.Length,none,image + layout.Gather!["Gather"] + Compatibility.GatherOffset)
                 ?? reg.Register();
             if (error != null) throw new Exception(error);
             ExpectFrame("single real client", m + 0x3020, 20, new[] { (R_RSI, 10), (R_RBP, 16), (R_RDI, 11), (R_RBX, 12) }, 13);
@@ -65,15 +65,17 @@ internal static unsafe partial class Program
         int* cfg = (int*)(m + 0xf000);
         var jobs = layout.Single![P.Single].Bytes;
         var pose = layout.Pose![P.Pose].Bytes;
+        nint exchange16 = m + 0x3F00;
+        NativeMem.CopyToExec(exchange16, GeneratedStubs.Exchange16);
         void Redirect(nint addr, nint dest, byte[] expected)
         {
             var j = NativeMem.MakeJmpRel32(addr, dest, out bool ok);
-            if (!ok || !NativeMem.TryAtomicPatch(addr, j, expected, out _)) throw new Exception("install");
+            if (!ok || !NativeMem.TryAtomicPatch(addr, j, expected, out _, exchange16)) throw new Exception("install");
         }
         void Restore(nint addr, nint dest, byte[] expected)
         {
             var j = NativeMem.MakeJmpRel32(addr, dest, out _);
-            Check("253 atomic restoration", NativeMem.TryAtomicPatch(addr, expected, j, out _) && NativeMem.VerifyBytes(addr, expected));
+            Check("253 atomic restoration", NativeMem.TryAtomicPatch(addr, expected, j, out _, exchange16) && NativeMem.VerifyBytes(addr, expected));
         }
         // Recreate just the scheduling branch with a normal ABI wrapper and a recording SetEvent.
         nint a = m + 0x10fa, b = m + 0x20fa;
@@ -88,7 +90,7 @@ internal static unsafe partial class Program
         *(nint*)(m + 0x4000) = m + 0x4100;
         NativeMem.CopyToExec(m + 0x4100, Hex("FF 01 C3"));
         NativeMem.CopyToExec(m + 0x3000, StubBuilders.Single((ulong)cfg, (ulong)b));
-        Redirect(b, m + 0x3000, jobs[..5]);
+        Redirect(b + 0x0B, m + 0x3000, jobs[0x0B..0x10]);
         var q = (byte*)(m + 0x5000);
         var list = (nint*)(q + 0x40);
         *(nint**)(q + 8) = list;
@@ -168,7 +170,7 @@ internal static unsafe partial class Program
             if (!worker.Join(3000)) throw new TimeoutException("worker");
             Check("253 single: 2000 real auto-reset event handoffs with mode toggles", healthy);
         }
-        Restore(b, m + 0x3000, jobs[..5]);
+        Restore(b + 0x0B, m + 0x3000, jobs[0x0B..0x10]);
         if (!System.Runtime.Intrinsics.X86.Avx.IsSupported) return;
         nint orig = m + 0x6000, fast = m + 0x7000;
         NativeMem.CopyToExec(m + 0x9000, Convert.FromHexString("0000003F0000003F0000003F0000003F"));

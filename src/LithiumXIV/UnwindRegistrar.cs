@@ -10,7 +10,7 @@ namespace LithiumXIV;
 /// A stub entered at a function entry only describes its own pushes. A stub entered in the middle of a game function
 /// describes its own pushes followed by every unwind code of that function (following chained entries), with the
 /// copied codes marked as already executed and stack-relative save slots moved past the stub's own frame. The table
-/// and its data live in the leaked stub page.
+/// and its data live in the resident stub page.
 /// </summary>
 internal sealed unsafe class UnwindRegistrar
 {
@@ -36,15 +36,18 @@ internal sealed unsafe class UnwindRegistrar
     private readonly nint page;
     private readonly int pageSize;
     private readonly int dataEnd;
+    private readonly int residentCount;
     private int cursor;
     private readonly List<RuntimeFunction> entries = new();
 
-    public UnwindRegistrar(nint page, int pageSize, int dataStart)
+    public UnwindRegistrar(nint page, int pageSize, int dataStart, nint registration = 0, int registeredCount = 0)
     {
         this.page = page;
         this.pageSize = pageSize;
         this.cursor = dataStart;
         this.dataEnd = pageSize;
+        this.Handle = registration;
+        this.residentCount = registeredCount;
     }
 
     public nint Handle { get; private set; }
@@ -144,13 +147,19 @@ internal sealed unsafe class UnwindRegistrar
         int at = (this.cursor + 3) & ~3;
         if (at + size > this.dataEnd - (this.entries.Count + 1) * sizeof(RuntimeFunction) - 64) return "unwind data area full";
 
-        byte* dst = (byte*)(this.page + at);
+        // A resident record is still visible to Windows. Regenerate into a
+        // temporary buffer and compare it without modifying the live table.
+        byte* dst = stackalloc byte[size];
         dst[0] = 1;
         dst[1] = prolog;
         dst[2] = (byte)slots.Count;
         dst[3] = (byte)(frameReg | (frameOff << 4));
         for (int i = 0; i < slots.Count; i++) ((ushort*)(dst + 4))[i] = slots[i];
         if ((slots.Count & 1) != 0) ((ushort*)(dst + 4))[slots.Count] = 0;
+        var record = new ReadOnlySpan<byte>(dst, size);
+        var live = new Span<byte>((void*)(this.page + at), size);
+        if (this.Handle == 0) record.CopyTo(live);
+        else if (!record.SequenceEqual(live)) throw new InvalidOperationException("resident unwind record differs");
         this.cursor = at + size;
 
         this.entries.Add(new RuntimeFunction
@@ -173,6 +182,19 @@ internal sealed unsafe class UnwindRegistrar
         int tableAt = (this.pageSize - this.entries.Count * sizeof(RuntimeFunction)) & ~7;
         if (tableAt < this.cursor) return "unwind table does not fit";
         var table = (RuntimeFunction*)(this.page + tableAt);
+        if (this.Handle != 0)
+        {
+            if (this.entries.Count != residentCount) throw new InvalidOperationException("resident unwind count differs");
+            for (int i = 0; i < this.entries.Count; i++)
+            {
+                var entry = this.entries[i];
+                if (table[i].Begin != entry.Begin || table[i].End != entry.End || table[i].UnwindData != entry.UnwindData ||
+                    RtlLookupFunctionEntry((ulong)this.page + entry.Begin, out ulong image, 0) != table + i ||
+                    image != (ulong)this.page)
+                    throw new InvalidOperationException("resident unwind table differs");
+            }
+            return null;
+        }
         for (int i = 0; i < this.entries.Count; i++) table[i] = this.entries[i];
 
         int status = RtlAddGrowableFunctionTable(out nint handle, (nint)table, (uint)this.entries.Count, (uint)this.entries.Count, (nuint)this.page, (nuint)(this.page + this.pageSize));

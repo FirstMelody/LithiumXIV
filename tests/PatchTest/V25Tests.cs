@@ -105,6 +105,7 @@ internal static unsafe partial class Program
         Check("chain off: remaining 2 woken directly", SpinWait.SpinUntil(() => threads.All(t => !t.IsAlive), 3000) && wake->SetEventCalls == 2, $"(SetEvent={wake->SetEventCalls})");
         Check("canary untouched", *(long*)canary == 0);
 
+        TestOverlappingBatches(direct, target, tq, ws, evs);
         Check("restore", NativeMem.TryAtomicPatch(target, origFn, jw, out _) && NativeMem.TryAtomicPatch(region, origRegion, js, out _));
     }
 

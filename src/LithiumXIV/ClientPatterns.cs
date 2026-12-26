@@ -3,11 +3,11 @@ namespace LithiumXIV;
 
 internal static class ClientPatterns
 {
-    internal static readonly Pattern Wake = new(nameof(Wake), 0x66, 0x0, "48895C2408574883EC2033DB488BF939",
+    internal static readonly Pattern Wake = new(nameof(Wake), 0x66, 0x2B, "3584C0752433C0F00FC1413883F80273",
         "63a0a1571f267a1a20c92838aade9b06ff6645b4ccf8081a85937a005570f660",
         new Operand(0x50, Target.Import, "SetEvent"));
 
-    internal static readonly Pattern Worker = new(nameof(Worker), 0x43, 0x0, "B8FFFFFFFFF00FC1463883F801751148",
+    internal static readonly Pattern Worker = new(nameof(Worker), 0x43, 0xA, "83F8017511488B4E40BAFFFFFFFFFF15",
         "b869f42de577718dc9bbf11b820966c06c31dc013b461061b62af9fbfafd1603",
         new Operand(0x1A, Target.Import, "WaitForSingleObject"),
         new Operand(0x27, Target.Data, "Data28F89C0"),
@@ -15,17 +15,17 @@ internal static class ClientPatterns
         new Operand(0x33, Target.Data, "QueueHead"),
         new Operand(0x39, Target.Data, "QueueTail"));
 
-    internal static readonly Pattern Barrier = new(nameof(Barrier), 0x2F, 0x0, "488B4F10418BD14C8B04D18BCDF0410F",
+    internal static readonly Pattern Barrier = new(nameof(Barrier), 0x2F, 0x14, "C90FB6C00F45C341FFC1443B4F1872DC",
         "e5c10d472963651a4bf113e4e9b8620eb367a3f3437b5089b8739e43d2de4fe8",
         new Operand(0x29, Target.Code, "SleepZero"));
 
-    internal static readonly Pattern Single = new(nameof(Single), 0xD5, 0x0, "8B431033F68BD685C0742A6666660F1F",
+    internal static readonly Pattern Single = new(nameof(Single), 0xD5, 0xB4, "713883FE0273C5BD01000000F00FC169",
         "05e3dabb1db9f3fd920e8a98daf9e5f74a0829305274e9122fc0b2b31e1cd653",
         new Operand(0x75, Target.Import, "SetEvent"),
         new Operand(0x96, Target.Code, "Code1D9D630"),
         new Operand(0xCF, Target.Import, "SetEvent"));
 
-    internal static readonly Pattern Insert = new(nameof(Insert), 0x57, 0x2F, "48894310EB0448894B1048894B08488D",
+    internal static readonly Pattern Insert = new(nameof(Insert), 0x57, 0x30, "894310EB0448894B1048894B08488D0D",
         "023107816a43b1d32a273de4a4842e387f0579b1e7208f8117b6b98fd3b5017d",
         new Operand(0xC, Target.Data, "Lock"),
         new Operand(0x12, Target.Import, "EnterCriticalSection"),
@@ -35,7 +35,7 @@ internal static class ClientPatterns
         new Operand(0x47, Target.Data, "Head"),
         new Operand(0x53, Target.Import, "LeaveCriticalSection"));
 
-    internal static readonly Pattern Remove = new(nameof(Remove), 0x75, 0x16, "488B4B0833D2488B43104885C9740648",
+    internal static readonly Pattern Remove = new(nameof(Remove), 0x75, 0x1B, "D2488B43104885C9740648894110EB1E",
         "ebcac027c1b79991cc28ab469f600df5c5a58b703a55f3f122bbf82c483fa2c7",
         new Operand(0xC, Target.Data, "Lock"),
         new Operand(0x12, Target.Import, "EnterCriticalSection"),
@@ -45,39 +45,39 @@ internal static class ClientPatterns
         new Operand(0x65, Target.Data, "Lock"),
         new Operand(0x71, Target.Import, "LeaveCriticalSection"));
 
-    internal static readonly Pattern Loop1 = new(nameof(Loop1), 0x1E, 0x7, "4885DB7412488B03488BCBFF5010488B",
+    internal static readonly Pattern Loop1 = new(nameof(Loop1), 0x1E, 0xE, "03488BCBFF5010488B5B104885DB75EE",
         "1e66da162598f8fd527df76b534318f4cf8a09f1552fccf461fc097bc6b8c5ff",
         new Operand(0x3, Target.Data, "Head"));
 
-    internal static readonly Pattern Loop2 = new(nameof(Loop2), 0x20, 0x7, "4885DB74146690488B03488BCBFF5008",
+    internal static readonly Pattern Loop2 = new(nameof(Loop2), 0x20, 0x10, "03488BCBFF5008488B5B104885DB75EE",
         "98e57c71b855be2a591389c33e9f38fa6c24e6dbc966cafb564275933c529a33",
         new Operand(0x3, Target.Data, "Head"));
 
-    internal static readonly Pattern Noop = new(nameof(Noop), 0x6C, 0x0, "B801400080C3CCCCCCCCCCCCCCCCCCCC",
+    internal static readonly Pattern Noop = new(nameof(Noop), 0x6C, 0x35, "555657415441554883EC20488B5C2478",
         "f725b6d359e745af68c77413c6464d9ecbba126492b34d5efcf9da9fc52d81da");
 
-    internal static readonly Pattern Buffer1 = new(nameof(Buffer1), 0xDB, 0x50, "33FF4533C0897C2420488B88B00A0E00",
+    internal static readonly Pattern Buffer1 = new(nameof(Buffer1), 0xDB, 0x18, "618B491CF6C11174598BC148897C2450",
         "67873f5ce94d7fafc5102e2442ce482cc623060ee34dd371fb34872be176ffeb",
         new Operand(0x8, Target.Data, "BufferIndex"),
         new Operand(0x4C, Target.Data, "Data28F7780"),
         new Operand(0x98, Target.Data, "BufferIndex"),
         new Operand(0xB9, Target.Data, "Data28F7780"));
 
-    internal static readonly Pattern Buffer2 = new(nameof(Buffer2), 0xE0, 0xC, "488BD94C8B54C1284D85D274698B5120",
+    internal static readonly Pattern Buffer2 = new(nameof(Buffer2), 0xE0, 0x11, "54C1284D85D274698B5120F6C2117461",
         "1d6f842032df5210f67cea0beb6f41adf9ed5fd1645f4e410578e1c4fc199fa7",
         new Operand(0x8, Target.Data, "BufferIndex"),
         new Operand(0x54, Target.Data, "Data28F7780"),
         new Operand(0x98, Target.Data, "BufferIndex"),
         new Operand(0xBE, Target.Data, "Data28F7780"));
 
-    internal static readonly Pattern Buffer3 = new(nameof(Buffer3), 0xDB, 0x50, "33FF4533C0897C2420488B88B00A0E00",
+    internal static readonly Pattern Buffer3 = new(nameof(Buffer3), 0xDB, 0x18, "618B491CF6C11174598BC148897C2450",
         "05965a07af3c4d61aab1d08db68c7973c2ced9d0deb61dd69fb1257119f89c8b",
         new Operand(0x8, Target.Data, "BufferIndex"),
         new Operand(0x4C, Target.Data, "Data28F7780"),
         new Operand(0x98, Target.Data, "BufferIndex"),
         new Operand(0xB9, Target.Data, "Data28F7780"));
 
-    internal static readonly Pattern Texture = new(nameof(Texture), 0x32F, 0x7C, "4C89442428488B88B00A0E000FAFFE48",
+    internal static readonly Pattern Texture = new(nameof(Texture), 0x32F, 0x1CD, "A2FFC50FB6C23BE87C898B533C0FBAE2",
         "995b9969a0451b31aed1dfd5c0ad9abeb5d8386dcb9557806230078509e416ae",
         new Operand(0x63, Target.Data, "Data28F7780"),
         new Operand(0x78, Target.Data, "BufferIndex"),
@@ -88,16 +88,16 @@ internal static class ClientPatterns
         new Operand(0x29C, Target.Code, "Memcpy"),
         new Operand(0x2DB, Target.Data, "Holder"));
 
-    internal static readonly Pattern Font = new(nameof(Font), 0xC8, 0x0, "48895C241048896C2418564156415748",
+    internal static readonly Pattern Font = new(nameof(Font), 0xC8, 0x1C, "B30100000001000048B825232284E49C",
         "e40c98a51eb660b486db1bc47bde410dcb47e099448d567a8168aa1b903ec07d");
 
-    internal static readonly Pattern Acquire = new(nameof(Acquire), 0xBA, 0x0, "48895C2408574883EC20488BD98B4938",
+    internal static readonly Pattern Acquire = new(nameof(Acquire), 0xBA, 0x42, "6AF6C1117412488B8390000000488B5C",
         "f537880798f3524c2d581f73e219c985e658495029e9112f7eb8dc53994caa34",
         new Operand(0x37, Target.Data, "BufferIndex"),
         new Operand(0x69, Target.Data, "Holder"),
         new Operand(0x85, Target.Data, "Holder"));
 
-    internal static readonly Pattern Commit = new(nameof(Commit), 0xD9, 0x0, "4585C00F84CF00000048897C24204156",
+    internal static readonly Pattern Commit = new(nameof(Commit), 0xD9, 0x16, "B1B8170000488BFA48895C245048896C",
         "fd531e44d2ea4de61ce0cb22f86538544f1beec4ee5e164cdec34566066c60e5",
         new Operand(0x48, Target.Data, "Data29009B0"),
         new Operand(0x7F, Target.Data, "Holder"),
@@ -108,17 +108,17 @@ internal static class ClientPatterns
         new Operand(0xD, Target.ReadOnly, "Wrapper"),
         new Operand(0x1A, Target.ReadOnly, "Small"));
 
-    internal static readonly Pattern Pose = new(nameof(Pose), 0x1B6, 0xC8, "0F59E20F59C30F58E00F58E50F58E441",
+    internal static readonly Pattern Pose = new(nameof(Pose), 0x1B6, 0xA1, "E10FC6C1000FC6E1550F58E00FC6C9AA",
         "2cbcd8f864aa4146737138b4cc269f8c97cf728a372a23fed689b177d8ac40a2",
         new Operand(0xC4, Target.Data, "Half"));
 
-    internal static readonly Pattern LocalCopy = new(nameof(LocalCopy), 0x5B, 0x0, "488B014C8BC14C634830488B02488B51",
+    internal static readonly Pattern LocalCopy = new(nameof(LocalCopy), 0x5B, 0x9, "30488B02488B5108438D0C4985C9741A",
         "b77cd96e0687c7f37f0a71f44e2a82520313dc98b168b998f36c7e52e9d99d8c");
 
-    internal static readonly Pattern BindCopy = new(nameof(BindCopy), 0x8F, 0x0, "488B014C8BC94C8B4108488B50388B40",
+    internal static readonly Pattern BindCopy = new(nameof(BindCopy), 0x8F, 0x5F, "E66641C741380001418BC8498B114439",
         "75e20caa3fdaac3bbdba84c8cf5ac278c9999ea4976d3b912f34281d2d8b7551");
 
-    internal static readonly Pattern Finish = new(nameof(Finish), 0xBB, 0x4E, "0FB7455033DB663BD873524889742440",
+    internal static readonly Pattern Finish = new(nameof(Finish), 0xBB, 0x53, "DB663BD8735248897424408BF048897C",
         "2927923d75fa8b1cdc2d4f2f5e13c640097469d3f0d13d032b14e642fbcafc6d",
         new Operand(0x18, Target.Code, "Code20C550"),
         new Operand(0x29, Target.Code, "Code211800"),
@@ -127,7 +127,7 @@ internal static class ClientPatterns
         new Operand(0x88, Target.Code, "Code2079D0"),
         new Operand(0x90, Target.Code, "Code20B410"));
 
-    internal static readonly Pattern Sample = new(nameof(Sample), 0x2CD, 0x45, "84C0750540B501EB0B80BBF800000000",
+    internal static readonly Pattern Sample = new(nameof(Sample), 0x2CD, 0xDA, "B3010000488BB3480100004885F67413",
         "7f4377ef8d736a28573a0a62b2895cfe4f431dcd2ef8dab096350eb32ed0b925",
         new Operand(0x41, Target.Code, "Code5E3C10"),
         new Operand(0xA1, Target.Code, "Clock"),
@@ -149,10 +149,10 @@ internal static class ClientPatterns
         new Operand(0x26B, Target.Code, "Code1F3EB20"),
         new Operand(0x285, Target.Import, "LeaveCriticalSection"));
 
-    internal static readonly Pattern Clock = new(nameof(Clock), 0x18, 0x0, "4963C0488B8CC1380100004885C97407",
+    internal static readonly Pattern Clock = new(nameof(Clock), 0x18, 0x6, "C1380100004885C97407488B0148FF60",
         "eca844a4abdb9ac7ae7b14b4ec0b94852801f93466dc8bbdb77aa28379c53518");
 
-    internal static readonly Pattern Gather = new(nameof(Gather), 0x21B, 0xA3, "488B442458C1ED04412B6C241089288D",
+    internal static readonly Pattern Gather = new(nameof(Gather), 0x21B, 0x1D2, "D4412BD94963C9FFC348C1E20448C1E1",
         "c5101b4eccb3e798b9c52a3bdbb4551dce652e7f09953096a911a55484378fca",
         new Operand(0x7D, Target.Code, "Memcpy"),
         new Operand(0x9F, Target.Code, "Memcpy"),
@@ -160,7 +160,7 @@ internal static class ClientPatterns
         new Operand(0x15D, Target.Code, "Merge"),
         new Operand(0x1F1, Target.Code, "Memcpy"));
 
-    internal static readonly Pattern Merge = new(nameof(Merge), 0x1C0, 0x0, "405657415441564883EC284963F94C8B",
+    internal static readonly Pattern Merge = new(nameof(Merge), 0x1C0, 0x77, "224B8D04030F1F4000418B0839087613",
         "2bee5677b215df52d6b0fdbc1d71ef23f45c75de7bbec580adf4b23ee00386e5",
         new Operand(0x197, Target.Code, "Memcpy"));
 }

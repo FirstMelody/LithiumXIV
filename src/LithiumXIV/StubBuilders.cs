@@ -103,7 +103,7 @@ internal static class StubBuilders
     public static byte[] Single(ulong cfg, ulong start) => Fill(GeneratedStubs.Single,
         (GeneratedStubs.Single_SingleCfg,cfg), (GeneratedStubs.Single_Skip,start + 0xC9),
         (GeneratedStubs.Single_Recheck,start + 0xB1), (GeneratedStubs.Single_Cont,start + 0x35),
-        (GeneratedStubs.Single_Back,start + 0x5), (GeneratedStubs.Single_Epilog,start + 0x80));
+        (GeneratedStubs.Single_Back,start + 0x16), (GeneratedStubs.Single_Epilog,start + 0x80));
 
     public static byte[] Pose(ulong cfg, ulong start) => Fill(GeneratedStubs.Pose,
         (GeneratedStubs.Pose_PoseCfg,cfg), (GeneratedStubs.Pose_Epilog,start + 0x1A4),
@@ -124,7 +124,7 @@ internal static class StubBuilders
         (GeneratedStubs.Finish_Crowd,cfg),(GeneratedStubs.Finish_Back,start + 0x5));
     public static byte[] Gather(ulong cfg, ulong start) => Fill(GeneratedStubs.Gather,
         (GeneratedStubs.Gather_Crowd,cfg),(GeneratedStubs.Gather_Epilog,start + 0x1F5),(GeneratedStubs.Gather_Epilog2,start + 0x1F5),
-        (GeneratedStubs.Gather_Back,start + 0x9E));
+        (GeneratedStubs.Gather_Cont,start + 0x76), (GeneratedStubs.Gather_Back,start + 0x9E));
 
     private static byte[] Fill(byte[] template, params (int Offset, ulong Value)[] holes)
     {

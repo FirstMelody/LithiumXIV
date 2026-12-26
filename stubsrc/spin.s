@@ -89,6 +89,10 @@ u_push_12:
 u_alloc_40:
     mov r12, r8
 relay_token:
+    cmp dword ptr [r12], 0
+    je relay_end
+    cmp dword ptr [r12+0x28], 0
+    je relay_end
     mov eax, dword ptr [r12+0x2C]
     test eax, eax
     jle relay_end
@@ -98,8 +102,13 @@ relay_token:
     mov rdi, qword ptr [r12+0x30]
     test rdi, rdi
     jz relay_end
+    # Match the caller's prefix of eligible workers. Already running workers
+    # and concurrent CAS winners count against the cap, disabled ones do not.
+    mov r8d, dword ptr [r12+4]
     xor ebx, ebx
 relay_scan:
+    test r8d, r8d
+    jle relay_token
     cmp ebx, dword ptr [rdi+0x10]
     jae relay_token                      # nobody asleep: token spent
     mov rcx, qword ptr [rdi+8]
@@ -107,6 +116,7 @@ relay_scan:
     inc ebx
     cmp byte ptr [rcx+0x35], 0
     jne relay_scan
+    dec r8d
     cmp dword ptr [rcx+0x38], 0
     jne relay_scan
     xor eax, eax

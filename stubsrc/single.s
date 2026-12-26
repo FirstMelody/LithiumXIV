@@ -1,14 +1,10 @@
 .include "common.inc"
-# Single-job branch, queue in RBX. Keep original broadcast fallback and original SetEvent site.
-    mov eax,[rbx+0x10]
-    xor esi,esi
+# At the 11-byte alignment NOP. EAX is nonzero, ESI and EDX are zero.
+# No second instruction starts inside the redirect.
     movabs r11,SINGLECFG
     cmp dword ptr [r11],0
     je original
-    test eax,eax
-    jz done
     mov r10,[rbx+8]
-    xor edx,edx
     mov r9d,1
     mov rcx,[r10]
     cmp byte ptr [rcx+0x35],0

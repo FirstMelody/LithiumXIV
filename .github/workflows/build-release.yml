@@ -42,6 +42,10 @@ jobs:
         shell: pwsh
         run: dotnet run --project tests/NotifierTest -c Release
 
+      - name: Check plugin commands and paired patch rollback
+        shell: pwsh
+        run: dotnet run --project tests/PluginTest -c Release "-p:DalamudLibPath=$env:DALAMUD_LIB_PATH"
+
       - name: Build plugin package
         shell: pwsh
         run: |

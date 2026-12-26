@@ -15,6 +15,10 @@ LithiumXIV 是 FF14 的 Dalamud 性能优化插件，支持 Windows x64、国服
 
 清单的 `ApplicableVersion: any` 允许插件在更新后执行检查。指令逻辑、对象布局、调用约定或 Dalamud API 改动仍可能需要重新适配。原生补丁存在客户端崩溃风险。
 
+国服参考映像的代码段范围、布局和所有独立窗口都与已验证版本完全一致时，插件直接复查已知唯一的命中位置。其他映像仍执行完整搜索。两条路径都保留运行时字节及写入范围检查。
+
+同一游戏进程重载相同构建时，插件在完整撤回补丁、解除通知回调后复用原生代码页、共享区和缓冲暂存表。重载会复核布局、分配器和代码内容。旧线程可能仍在等待，不同构建或校验失败的页面保留到进程退出。
+
 ## 安装
 
 1. 在游戏聊天栏输入 `/xlsettings`，打开「实验性功能」中的「自定义插件仓库」。
@@ -28,7 +32,15 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 
 ## 同场景对照
 
-保持前台、镜头、帧率上限和其他插件不变。先用 `/fopt bench 5` 记录当前配置，再切换单项并重复测量。每轮先预热 0.75 秒。切换区域或配置会取消测量。FPS、P95 和 P99 来自框架回调间隔，后两项以毫秒计，越低越好。over60 和 over50 分别统计超过 16.67 和 20 毫秒的帧数。mainMs 和 cpuMs 分别为每帧主线程和整个进程的 CPU 用时。wake 和 relay 按每帧的唤醒调用次数计。
+保持前台、镜头、帧率上限和其他插件不变。先用 `/fopt bench 5` 记录当前配置，再切换单项并重复测量。每轮先预热 0.75 秒。切换区域、实际更改配置或清空统计会取消测量。无效参数、状态查询和重复设置相同值会保留测量。
+
+FPS、P95 和 P99 来自框架回调间隔，后两项以毫秒计，越低越好。over60 和 over50 分别统计超过 16.67 和 20 毫秒的帧数。mainMs 和 cpuMs 分别为每帧主线程和整个进程的 CPU 用时。wake 和 relay 按每帧的唤醒调用次数计。
+
+默认的 `/fopt gather on` 只复制单页有序批次的有效命令。逆序单页中，2–16 条采用稳定插入排序，17–255 条用紧凑计数表，256–767 条用常规计数表。后两种都使用稳定基数排序。工作区忙或缓冲区重叠时交回客户端处理。
+
+`/fopt bench` 日志中的 `batches`、`fast`、`fallback` 分别记录参与判断的批数、插件完成的批数和回退批数。`fbBusy`、`fbAlias`、`fbPages`、`fbMode` 分别表示工作区忙、地址重叠、页数不符和模式限制。`smallInsert`、`smallCompact`、`smallRadix` 记录三种小批排序的次数。
+
+`sortUs` 仅统计至少 768 条的大批次，`smallUs` 统计小批次，`fastUs` 合计两者。单位为每帧平均微秒，范围从有序性扫描或排序开始，排除前置页面汇集和客户端回退。没有对应计时样本或时钟未校准时显示 `-1`。
 
 ## 命令
 
@@ -43,7 +55,7 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 | `/fopt chain <on/dual/off>` | 单路、双路接力或由调用方直接唤醒 |
 | `/fopt spin <微秒或 on/off>` / `/fopt spin iter <次数>` | 配置工作线程短自旋 |
 | `/fopt wait`、`cas`、`drain`、`single` 后接 `on/off` | 首次等待短停、唤醒计数合并、重复自旋控制和单任务优化 |
-| `/fopt cb <on/off/stats/clear>` / `/fopt ways <on/off>` | 切换绘制缓冲复用、统计或四路暂存 |
+| `/fopt cb <on/off/stats/clear>` / `/fopt cb stash <on/off>` / `/fopt ways <on/off>` | 切换绘制缓冲复用、统计或四路暂存 |
 | `/fopt lod`、`cull` 后接 `on/off` | 远处或视野外玩家姿势降频。2.6.2 起默认关闭：开启后远处人物骨骼会抽动，甚至隔帧消失，修好前不建议开启 |
 | `/fopt pose <on/off>` / `/fopt copy <on/off/local/bind/stats>` | 骨骼同步和姿势复制实验 |
 | `/fopt gather <on/legacy/off>` | 自适应排序、固定排序或关闭 |
@@ -71,6 +83,7 @@ dotnet build .\src\LithiumXIV -c Release "-p:DalamudLibPath=$env:APPDATA\XIVLaun
 dotnet run --project .\tests\CompatibilityTest -c Release
 dotnet run --project .\tests\PatchTest -c Release
 dotnet run --project .\tests\NotifierTest -c Release
+dotnet run --project .\tests\PluginTest -c Release
 .\scripts\package.ps1 -DalamudLibPath "C:\path\to\Dalamud"
 ```
 
@@ -80,7 +93,7 @@ dotnet run --project .\tests\NotifierTest -c Release
 .\scripts\fetch-dalamud.ps1 -Destination .\obj\dalamud-cn
 ```
 
-打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。独立测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 CompatibilityTest 和 PatchTest，可额外验证依赖客户端的路径。未设置时会明确跳过这些测试。
+打包脚本在 `dist/` 生成 `LithiumXIV.zip` 和 `repo.json`。PluginTest 使用 Dalamud 引用和模拟服务，在独立内存中验证命令、测量、热重载与成对安装回滚。其余测试覆盖线程唤醒、补丁恢复、栈展开、缓冲复用、遍历顺序和字体哈希冲突。将环境变量 `FOPT_GAME_EXE` 设为本机对应版本的 `ffxiv_dx11.exe` 绝对路径后再运行 CompatibilityTest、PatchTest 和 PluginTest，可额外验证依赖客户端的路径，并在独立映像中检查安装和完整撤回。未设置时跳过这些测试。
 
 签名维护使用 `scripts/generate-signatures.py`，依赖 Python、`iced-x86` 和 `pefile`。运行 `python scripts/generate-signatures.py <国服参考客户端路径>` 可从指定 SHA-256 的 2.5.13 参考映像重建 `ClientPatterns.cs`。普通构建和运行无需 Python 或国服客户端。更新参考映像前请复核相关指令、位移、结构偏移、跳回位置和栈展开信息，再更新生成器并运行两服回归测试。
 

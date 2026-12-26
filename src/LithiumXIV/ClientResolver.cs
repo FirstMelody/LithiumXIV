@@ -5,6 +5,14 @@ using P = LithiumXIV.ClientPatterns;
 
 namespace LithiumXIV;
 
+internal static class PeSnapshot
+{
+    // The owning PEReader stays alive throughout resolution. Only copies of
+    // individual verified blocks escape that scope.
+    internal static unsafe ReadOnlySpan<byte> AsSpan(this PEMemoryBlock block) =>
+        new(block.Pointer, block.Length);
+}
+
 internal enum Target { Code, Data, ReadOnly, Import }
 internal readonly record struct Operand(int Offset, Target Kind, string Name);
 
@@ -28,28 +36,91 @@ internal sealed class Pattern(string name, int size, int anchorOffset, string an
         return actual.SequenceEqual(digest);
     }
 
+    // Partition candidate *starts*, not bytes. A body (or its anchor) can
+    // straddle a chunk boundary, but is always checked exactly once.
+    internal const int Chunk = 128 * 1024;
+    private const int Missing = -1, Ambiguous = -2;
+
+    private void ScanRange(ReadOnlySpan<byte> text, int first, int end, ref int found)
+    {
+        int limit = Math.Min(end, text.Length - size + 1);
+        if (first >= limit || found == Ambiguous) return;
+        int stop = limit + anchorOffset + anchor.Length - 1;
+        for (int from = first + anchorOffset; from < limit + anchorOffset;)
+        {
+            int next = text[from..stop].IndexOf(anchor);
+            if (next < 0) break;
+            int at = from + next - anchorOffset;
+            from += next + 1;
+            if (!Matches(text.Slice(at, size))) continue;
+            if (found >= 0) { found = Ambiguous; return; }
+            found = at;
+        }
+    }
+
+    // Keep all offsets private to this snapshot, including negative results.
+    internal sealed class Scanner
+    {
+        private readonly Func<ReadOnlySpan<byte>> content;
+        private readonly int origin;
+        private readonly Dictionary<Pattern, int> offsets;
+
+        public Scanner(ReadOnlyMemory<byte> text, int origin, params Pattern[] patterns)
+            : this(() => text.Span, origin, false, Array.ConvertAll(patterns, p => (p, 0))) { }
+
+        internal Scanner(Func<ReadOnlySpan<byte>> content, int origin, bool exactReference,
+            ReadOnlySpan<(Pattern Pattern, int Rva)> patterns)
+        {
+            this.content = content;
+            this.origin = origin;
+            var text = content();
+            var found = new int[patterns.Length];
+            Array.Fill(found, Missing);
+            if (exactReference)
+            {
+                // The complete search space matches the reviewed image. Recheck
+                // the anchor and normalized body at each independently unique hit.
+                for (int i = 0; i < patterns.Length; i++)
+                {
+                    int start = patterns[i].Rva - origin;
+                    if ((uint)start < (uint)text.Length)
+                        patterns[i].Pattern.ScanRange(text, start, start + 1, ref found[i]);
+                }
+            }
+            else
+            {
+                for (int start = 0; start < text.Length; start += Chunk)
+                    for (int i = 0; i < patterns.Length; i++)
+                        patterns[i].Pattern.ScanRange(text, start, start + Chunk, ref found[i]);
+            }
+            offsets = new(patterns.Length);
+            for (int i = 0; i < patterns.Length; i++) offsets.Add(patterns[i].Pattern, found[i]);
+        }
+
+        public Block Find(Pattern pattern, int? calledAt = null)
+        {
+            if (calledAt.HasValue || !offsets.TryGetValue(pattern, out int found))
+                return pattern.Find(content(), origin, calledAt);
+            return pattern.Result(content(), origin, found);
+        }
+    }
+
     public Block Find(ReadOnlySpan<byte> text, int textRva, int? calledAt = null)
     {
-        int found = -1;
+        int found = Missing;
         if (calledAt is int address)
         {
             // Some helpers have identical twins. Verify the exact callee of the validated caller.
             int at = address - textRva;
             if (at >= 0 && at <= text.Length - size && Matches(text.Slice(at, size))) found = at;
         }
-        else
-        {
-            for (int from = anchorOffset; from < text.Length;)
-            {
-                int next = text[from..].IndexOf(anchor);
-                if (next < 0) break;
-                int at = from + next - anchorOffset;
-                from += next + 1;
-                if (at > text.Length - size || !Matches(text.Slice(at, size))) continue;
-                if (found >= 0) throw new InvalidDataException($"{Name}: ambiguous signature");
-                found = at;
-            }
-        }
+        else ScanRange(text, 0, text.Length, ref found);
+        return Result(text, textRva, found);
+    }
+
+    private Block Result(ReadOnlySpan<byte> text, int textRva, int found)
+    {
+        if (found == Ambiguous) throw new InvalidDataException($"{Name}: ambiguous signature");
         if (found < 0) throw new InvalidDataException($"{Name}: signature mismatch");
         return new(textRva + found, text.Slice(found, size).ToArray());
     }
@@ -82,9 +153,23 @@ internal sealed class ClientResolver
     internal readonly Dictionary<string, string> Failures = new();
     internal Block? SleepThunk, PoseConstant;
 
+    // Unique hits from the reviewed CN image (scripts/generate-signatures.py).
+    // CompatibilityTest also runs the unrestricted scanner on each entry.
+    // Clock and Merge are reached only via validated calls.
+    private static readonly (Pattern Pattern, int Rva)[] Searches =
+    [
+        (P.Wake, 0x610B0), (P.Worker, 0x60230), (P.Barrier, 0x617D0), (P.Single, 0x618FA),
+        (P.Insert, 0x216630), (P.Remove, 0x216690), (P.Loop1, 0x226E88), (P.Loop2, 0x2272A2),
+        (P.Noop, 0x1F1730), (P.Buffer1, 0x21DF20), (P.Buffer2, 0x21EDC0), (P.Buffer3, 0x21E690),
+        (P.Texture, 0x21A4E0), (P.Font, 0x6E8A60), (P.Acquire, 0x21DA50), (P.Commit, 0x232080),
+        (P.Allocator, 0x3436B0), (P.Pose, 0x1EFCEB0), (P.LocalCopy, 0x1EFCB20), (P.BindCopy, 0x1EFDA60),
+        (P.Finish, 0x258E40), (P.Sample, 0x25D520), (P.Gather, 0x23BBB0)
+    ];
+    internal static ReadOnlySpan<(Pattern Pattern, int Rva)> ReferenceSearches => Searches;
+
     // Resolve from a single immutable snapshot. Compatibility checks all resolved
     // blocks and dependencies against the loaded image before allowing any writes.
-    public ClientResolver(PEReader pe, Action<string>? warn = null)
+    public ClientResolver(PEReader pe, Action<string>? warn = null, bool exactReference = false)
     {
         var headers = pe.PEHeaders;
         var header = headers.PEHeader;
@@ -102,9 +187,10 @@ internal sealed class ClientResolver
         var text = Section(".text", SectionCharacteristics.MemExecute | SectionCharacteristics.MemRead);
         var data = Section(".data", SectionCharacteristics.MemWrite | SectionCharacteristics.MemRead);
         var read = Section(".rdata", SectionCharacteristics.MemRead);
-        var code = pe.GetSectionData(text.VirtualAddress).GetContent();
-        var constants = pe.GetSectionData(read.VirtualAddress).GetContent();
+        var code = pe.GetSectionData(text.VirtualAddress);
+        var constants = pe.GetSectionData(read.VirtualAddress);
         var imports = KernelImports(pe);
+        var scanner = new Pattern.Scanner(() => code.AsSpan(), text.VirtualAddress, exactReference, Searches);
 
         static void Require(bool valid, string reason)
         {
@@ -124,7 +210,7 @@ internal sealed class ClientResolver
                 var group = new ClientGroup();
                 foreach (var pattern in patterns)
                 {
-                    var block = pattern.Find(code.AsSpan(), text.VirtualAddress, group.KnownTarget(pattern.Name));
+                    var block = scanner.Find(pattern, group.KnownTarget(pattern.Name));
                     group.Blocks.Add(pattern, block);
                     group.Bind(pattern.Name, block.Rva);
                     foreach (var op in pattern.Operands)
@@ -156,7 +242,8 @@ internal sealed class ClientResolver
             Require(g["QueueHead"] == g["QueueTail"] + 4 && g["QueueTail"] % 4 == 0, "queue layout");
             int sleep = g["SleepZero"];
             Require(Contains(text, sleep, 9), "Sleep(0) outside code");
-            var thunk = new Block(sleep, code.AsSpan(sleep - text.VirtualAddress, 9).ToArray());
+            Require(sleep - text.VirtualAddress <= code.Length - 9, "Sleep(0) outside file");
+            var thunk = new Block(sleep, code.AsSpan().Slice(sleep - text.VirtualAddress, 9).ToArray());
             Require(thunk.Bytes.AsSpan(0, 5).SequenceEqual(Convert.FromHexString("33C948FF25")), "Sleep(0) thunk");
             CheckImport("Sleep", thunk.Relative(5));
             SleepThunk = thunk;
@@ -187,7 +274,7 @@ internal sealed class ClientResolver
                 Require(table % 8 == 0 && table <= constants.Length - 40, key);
                 foreach (int slot in new[] { 2, 4 })
                 {
-                    ulong va = BinaryPrimitives.ReadUInt64LittleEndian(constants.AsSpan(table + slot * 8, 8));
+                    ulong va = BinaryPrimitives.ReadUInt64LittleEndian(constants.AsSpan().Slice(table + slot * 8, 8));
                     Require(Contains(text, checked((int)(va - header.ImageBase)), 1), key);
                 }
             }

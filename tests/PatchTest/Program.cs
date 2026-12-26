@@ -85,6 +85,7 @@ internal static unsafe partial class Program
         if (args.Contains("--only253") && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FOPT_GAME_EXE")))
             throw new InvalidOperationException("--only253 requires FOPT_GAME_EXE");
         TestPatterns();
+        TestWideRedirect();
         Run253();
         if (args.Contains("--only253")) return failures;
         TestWorkerSpin();

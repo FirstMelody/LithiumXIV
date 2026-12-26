@@ -1,27 +1,59 @@
 .include "common.inc"
-# Context.GatherCommands already copied the linked pages to r15. Substitute a
-# stable unsigned sort for the second copy and recursive merges.
-# Mode 0 = client, 1 = fixed (2.5.7), 2 = adaptive.
-# R14=destination, R15=scratch, R12=context lane, R13D=capacity in bytes.
+# Hook the six-byte mov r8d,0x4000 at Gather+70. Earlier pages still
+# follow the client's memcpy, link traversal and loop. At the last
+# page RDI is the source, RBX the next scratch page, R14 the output,
+# R15 the scratch base and R13D the total capacity in bytes.
+    cmp rsi,1
+    jne client_page
     movabs r11,CROWD
     cmp dword ptr [r11+4],0
-    je original
+    je client_page
     mov eax,r13d
     shr eax,4
     sub eax,[r12+16]
-    jb original
+    jbe client_page
+    cmp eax,0x100000
+    ja client_page
     inc qword ptr [r11+48]
     cmp [r11+56],eax
     jae sized
     mov [r11+56],eax
 sized:
-    test eax,eax
-    jz original
     cmp eax,768
-    jb try_ordered
-    cmp eax,0x100000
-    ja original
-    # Benchmark windows only. Keep a per-call start time in volatile XMM4.
+    jae copy_last
+    # Read a single page directly. For overlap or inconsistent counts,
+    # leave both buffers untouched and let the game perform its copies.
+    cmp r13d,0x4000
+    jne other_pages
+    lea rdx,[rdi+0x4000]
+    cmp rdx,r14
+    jbe direct
+    lea rdx,[r14+0x8000]
+    cmp rdi,rdx
+    jb overlap
+direct:
+    mov rsi,rdi
+    jmp begin_timing
+other_pages:
+    inc qword ptr [r11+184]
+    jmp client_page
+overlap:
+    inc qword ptr [r11+176]
+client_page:
+    mov r8d,0x4000
+    jmp qword ptr [rip]
+    .quad CONT
+copy_last:
+    mov rsi,rdi
+    mov rdi,rbx
+    mov ecx,0x800
+    rep movsq
+    mov rsi,r15
+    mov r8,r13
+begin_timing:
+    # Benchmark windows only. Time successful scans/sorts from the first
+    # input read, excluding the client's page gathering and all fallbacks.
+    # Keep the start time per call in volatile XMM4.
     pxor xmm4,xmm4
     cmp dword ptr [r11+60],0
     je select_mode
@@ -36,6 +68,8 @@ sized:
 select_mode:
     cmp dword ptr [r11+4],2
     je try_ordered
+    cmp eax,768
+    jb try_ordered
 large_batch:
     mov r10d,eax
     xor eax,eax
@@ -114,18 +148,18 @@ large_return:
     jmp qword ptr [rip]
     .quad EPILOG
 try_ordered:
-    # Detect complete sorted runs before entering the recursive sort. On inversion
-    # the original path overwrites the prefix. R8 must remain the full byte size.
+    # RSI points to the input page or, for large batches, the gathered copy.
+    # A fallback always overwrites the speculative ordered prefix.
     mov r9d,eax
     shl r9d,4
     xor edx,edx
     xor ecx,ecx
 ordered:
-    mov eax,[r15+rdx]
+    movdqu xmm0,[rsi+rdx]
+    movd eax,xmm0
     cmp eax,ecx
     jb inversion
     mov ecx,eax
-    movdqu xmm0,[r15+rdx]
     movdqu [r14+rdx],xmm0
     add edx,16
     cmp edx,r9d
@@ -143,14 +177,43 @@ ordered:
     shl r10,4
     jmp large_done
 small_return:
+    movq r10,xmm4
+    test r10,r10
+    jz small_leave
+    lfence
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    sub rax,r10
+    jbe small_leave
+    add qword ptr [r11+144],rax
+    inc qword ptr [r11+152]
+    add qword ptr [r11+160],r9
+small_leave:
     jmp qword ptr [rip]
     .quad EPILOG
 inversion:
+    cmp r9d,768*16
+    jae inverted_large
+    cmp dword ptr [r11+4],2
+    jne other_mode
+    cmp r9d,16*16
+    jbe tiny_batch
+    jmp byte_radix
+busy_page:
+    inc qword ptr [r11+168]
+    jmp retry_page
+other_mode:
+    inc qword ptr [r11+192]
+retry_page:
+    mov esi,1
+    jmp client_page
+inverted_large:
     mov eax,r9d
     shr eax,4
-    cmp eax,768
-    jae large_batch
+    jmp large_batch
 original:
+    inc qword ptr [r11+168]
     mov rcx,r14
     mov rdx,r15
     jmp qword ptr [rip]
@@ -267,3 +330,166 @@ place:
     shr rcx,3
     rep movsq
     jmp release
+
+# Inverted single-page batches. The ordered scan has copied [0,edx)
+# to the destination. Insert only the suffix, after any equal keys.
+tiny_batch:
+    inc qword ptr [r11+120]
+tiny:
+    mov r10d,edx
+shift_item:
+    movdqu xmm1,[r14+r10-16]
+    movdqu [r14+r10],xmm1
+    sub r10d,16
+    jz insert_item
+    cmp eax,[r14+r10-16]
+    jb shift_item
+insert_item:
+    movdqu [r14+r10],xmm0
+tiny_next:
+    add edx,16
+    cmp edx,r9d
+    jae small_done
+    movdqu xmm0,[rsi+rdx]
+    movd eax,xmm0
+    cmp eax,[r14+rdx-16]
+    jb tiny
+    movdqu [r14+rdx],xmm0
+    jmp tiny_next
+small_done:
+    shr r9d,4
+    mov rax,[rsp+0x58]
+    mov [rax],r9d
+    inc qword ptr [r11+24]
+    add [r11+32],r9
+    jmp small_return
+
+# Inverted single pages above 16 records share the histogram lock. On
+# contention all original client registers are intact for retry_page.
+byte_radix:
+    xor eax,eax
+    mov ecx,1
+    lock cmpxchg [r11+8],ecx
+    jne busy_page
+    lea r12,[r11+0x1000]
+    mov rdi,r12
+    cmp r9d,256*16
+    jb compact
+
+# Count all four key bytes in one read. Below 256 records the count,
+# exclusive prefix and final cursor all fit in an unsigned byte, even
+# when every key maps to the same bin. Pack four such lanes into a dword.
+# Larger pages keep dword lanes with byte offsets instead of indices.
+.macro byte_sort packed
+    .if \packed
+    inc qword ptr [r11+136]
+    mov ecx,128
+    # The ordered prefix supplies a reference key. Any bytes constant
+    # across the frozen records can skip their scatter entirely.
+    mov r8d,[r14]
+    xor r10d,r10d
+    .else
+    inc qword ptr [r11+128]
+    mov ecx,512
+    .endif
+    rep stosq
+    xor edx,edx
+.Lcount4\@:
+    # Freeze each record at the same load that supplies its key. Never
+    # scatter from the original page after computing the histogram.
+    movdqu xmm0,[rsi+rdx]
+    movdqu [r14+rdx],xmm0
+    movd eax,xmm0
+    .if \packed
+    mov ecx,eax
+    xor ecx,r8d
+    or r10d,ecx
+    .endif
+    .irp byte,0,1,2,3
+    movzx ecx,al
+    .if \packed
+    inc byte ptr [r12+rcx*4+\byte]
+    .else
+    shl ecx,4
+    add dword ptr [r12+rcx+4*\byte],16
+    .endif
+    .if \byte < 3
+    shr eax,8
+    .endif
+    .endr
+    add edx,16
+    cmp edx,r9d
+    jb .Lcount4\@
+    pxor xmm0,xmm0
+    xor edx,edx
+.Lsum4\@:
+    .if \packed
+    movd xmm1,[r12+rdx]
+    movd [r12+rdx],xmm0
+    paddb xmm0,xmm1
+    add edx,4
+    cmp edx,1024
+    .else
+    movdqa xmm1,[r12+rdx]
+    movdqa [r12+rdx],xmm0
+    paddd xmm0,xmm1
+    add edx,16
+    cmp edx,4096
+    .endif
+    jb .Lsum4\@
+    # Stable passes alternate between the private buffers.
+    mov rsi,r14
+    mov rbx,r15
+    xor ebp,ebp
+.Lbyte_pass\@:
+    .if \packed
+    test r10b,r10b
+    jz .Lnext_byte\@
+    .endif
+    xor edx,edx
+    lea rdi,[rsi+rbp]
+    .if \packed
+    lea r13,[r12+rbp]
+    .else
+    lea r13,[r12+rbp*4]
+    .endif
+.Lbyte_scatter\@:
+    movzx eax,byte ptr [rdi+rdx]
+    movdqu xmm0,[rsi+rdx]
+    .if \packed
+    movzx ecx,byte ptr [r13+rax*4]
+    inc byte ptr [r13+rax*4]
+    shl ecx,4
+    .else
+    shl eax,4
+    mov ecx,[r13+rax]
+    add dword ptr [r13+rax],16
+    .endif
+    movdqu [rbx+rcx],xmm0
+    add edx,16
+    cmp edx,r9d
+    jb .Lbyte_scatter\@
+    xchg rsi,rbx
+    .if \packed
+.Lnext_byte\@:
+    shr r10d,8
+    .endif
+    inc ebp
+    cmp ebp,4
+    jb .Lbyte_pass\@
+    .if \packed
+    # An odd number of varying bytes leaves the result in scratch.
+    cmp rsi,r14
+    je .Lbyte_done\@
+    mov rdi,r14
+    mov ecx,r9d
+    shr ecx,3
+    rep movsq
+.Lbyte_done\@:
+    .endif
+    mov dword ptr [r11+8],0
+    jmp small_done
+.endm
+    byte_sort 0
+compact:
+    byte_sort 1

@@ -61,10 +61,21 @@ internal static unsafe partial class Program
         var a = layout.Animation!;
         var sites = new[] { w["Wake"], w["Worker"], w["Barrier"] + 0x29, n["Insert"] + 0x50, n["Remove"] + 0x62,
             n["Loop1"], n["Loop2"], layout.Font!["Font"], b["Acquire"] + 0x5A, b["Commit"] + 0x70,
-            layout.Single!["Single"], layout.Pose!["Pose"] + 0x20, layout.LocalCopy!["LocalCopy"] + 0x19,
-            layout.BindCopy!["BindCopy"] + 0x18, a["Finish"], a["Sample"] + 0xB1, layout.Gather!["Gather"] + 0x98 };
+            layout.Single!["Single"] + 0x0B, layout.Pose!["Pose"] + 0x20, layout.LocalCopy!["LocalCopy"] + 0x19,
+            layout.BindCopy!["BindCopy"] + 0x18, a["Finish"], a["Sample"] + 0xB1, layout.Gather!["Gather"] + Compatibility.GatherOffset };
         Check("client: distinct atomic patch sites", sites.Distinct().Count() == sites.Length &&
-            sites.All(site => (site & 7) + (site == w["Barrier"] + 0x29 ? 4 : 5) <= 8));
+            sites.All(site => site == layout.Single["Single"] + 0x0B
+                ? (site & 15) + 5 <= 16 : (site & 7) + (site == w["Barrier"] + 0x29 ? 4 : 5) <= 8));
+        foreach (int site in sites)
+        {
+            bool displacement = site == w["Barrier"] + 0x29;
+            int start = displacement ? site - 1 : site;
+            var code = pe.GetSectionData(start).GetContent(0,15).ToArray();
+            var decoder = Iced.Intel.Decoder.Create(64,code);
+            decoder.Decode(out var first);
+            Check($"client: redirect within one instruction at {site:X}",
+                !first.IsInvalid && first.Length >= 5 && (!displacement || code[0] == 0xE8));
+        }
         Check("client: animation references", a["BindCopy"] == layout.BindCopy["BindCopy"] &&
             a[P.Sample].Relative(0xB2) == a[P.Clock].Rva);
         Console.WriteLine($"PE {pe.PEHeaders.CoffHeader.TimeDateStamp:X8}: " + string.Join(" ", sites.Select(s => $"{s:X}")));
