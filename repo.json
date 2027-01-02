@@ -68,13 +68,13 @@
     ],
     "Punchline": "NavexBridge · 为 Navex 提供 vnavmesh 兼容接口",
     "Description": "NavexBridge 通过 Navex 提供 vnavmesh IPC。请先卸载原版 vnavmesh，再安装此兼容桥。输入 /navexbridge 查看状态。",
-    "AssemblyVersion": "0.2.10.0",
+    "AssemblyVersion": "0.2.11.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "CanUnloadAsync": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.10.0/NavexBridge-0.2.10.0.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.10.0/NavexBridge-0.2.10.0.zip",
-    "LastUpdate": 1798453149
+    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.11.0/NavexBridge-0.2.11.0.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/v0.2.11.0/NavexBridge-0.2.11.0.zip",
+    "LastUpdate": 1798901211
   },
   {
     "Name": "MappingTheRealm",
@@ -90,12 +90,12 @@
     ],
     "Punchline": "NavexBridge（MTR）· 用 Navex 为新版 Questionable 提供导航",
     "Description": "NavexBridge（MTR）兼容桥，独立于原版 MappingTheRealm。需要 Navex，大水晶传送和跨区都市传送网需要 Lifestream。支持部分 MTR IPC 和旅行方式。请先卸载原版 MappingTheRealm。可与 NavexBridge 的 vnavmesh 版共存。输入 /navexmtr 查看状态。",
-    "AssemblyVersion": "2.0.0.0",
+    "AssemblyVersion": "2.0.1.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "CanUnloadAsync": false,
-    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/mtr-v2.0.0.0/NavexBridge-MTR-2.0.0.0.zip",
-    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/mtr-v2.0.0.0/NavexBridge-MTR-2.0.0.0.zip",
-    "LastUpdate": 1798735442
+    "DownloadLinkInstall": "https://github.com/FirstMelody/NavexBridge/releases/download/mtr-v2.0.1.0/NavexBridge-MTR-2.0.1.0.zip",
+    "DownloadLinkUpdate": "https://github.com/FirstMelody/NavexBridge/releases/download/mtr-v2.0.1.0/NavexBridge-MTR-2.0.1.0.zip",
+    "LastUpdate": 1798901211
   }
 ]
